@@ -114,7 +114,11 @@ cmd_up() {
     cmd+=("ARCHIVE_ROOT=$ARCHIVE_ROOT")
     note=", archive: $ARCHIVE_ROOT"
   fi
-  cmd+=("$DOCKER" compose --profile vpn "${files[@]}" up -d)
+  local profiles=(--profile vpn)
+  case "$(env_get ENABLE_RECOMMENDARR "")" in
+    1|true|TRUE|True|yes|YES) profiles+=(--profile recommendarr); note="$note, recommendarr: on" ;;
+  esac
+  cmd+=("$DOCKER" compose "${profiles[@]}" "${files[@]}" up -d)
   echo "Mode: $MODE (data root: $ACTIVE_ROOT$note)"
   if [ "$dry" -eq 1 ]; then
     printf '%q ' "${cmd[@]}"; echo
@@ -198,7 +202,61 @@ drive_line() { # drive_line LABEL PATH
   printf '%-9s %-42s %-12s free %-7s movies %-4s tv %s\n' "$label" "$path" "$state" "$free" "$movies" "$shows"
 }
 
+# drive_json LABEL PATH: one drive as a JSON object (counts and free space only when mounted).
+drive_json() {
+  local label=$1 path=$2 mounted=false free=null movies=null shows=null
+  if is_mounted "$path"; then
+    mounted=true; free=$(free_kb "$path"); movies=$(count_kind "$path" movies); shows=$(count_kind "$path" tv)
+  fi
+  jq -n -c --arg label "$label" --arg path "$path" --argjson mounted "$mounted" \
+    --argjson free_kb "${free:-null}" --argjson movies "$movies" --argjson tv "$shows" \
+    '{label:$label, path:$path, mounted:$mounted, free_kb:$free_kb, movies:$movies, tv:$tv}'
+}
+
+# archived_offline_count: titles whose files live on the archive drive while it is unplugged.
+archived_offline_count() {
+  local n=0 c
+  c=$(arr_api radarr GET /movie 2>/dev/null | jq '[.[] | select(.path | startswith("/data/archive/"))] | length' 2>/dev/null) || c=0
+  n=$((n + ${c:-0}))
+  c=$(arr_api sonarr GET /series 2>/dev/null | jq '[.[] | select(.path | startswith("/data/archive/"))] | length' 2>/dev/null) || c=0
+  echo $((n + ${c:-0}))
+}
+
+# containers_json: [{service,state,health}] for every container in the stack.
+containers_json() {
+  local rows
+  rows=$(cd "$MEDIACTL_DIR" && "$DOCKER" compose --profile vpn --profile recommendarr ps -a \
+    --format '{{.Service}}|{{.State}}|{{.Health}}' 2>/dev/null) || rows=""
+  printf '%s\n' "$rows" \
+    | jq -R -s -c 'split("\n") | map(select(length > 0) | split("|") | {service: .[0], state: .[1], health: (.[2] // "")})'
+}
+
+# status --json: everything `status` and `dashboard` show, as one JSON document for the web UI.
+cmd_status_json() {
+  load_config
+  local running drives="" pm=0 ps=0 offline=0
+  running=$(running_data_root)
+  drives=$(drive_json SSD "$SSD_ROOT"; drive_json Internal "$INTERNAL_ROOT")
+  if [ -n "$ARCHIVE_ROOT" ]; then drives="$drives
+$(drive_json Archive "$ARCHIVE_ROOT")"; fi
+  if is_mounted "$SSD_ROOT" && [ -d "$INTERNAL_ROOT/media" ]; then
+    pm=$(count_kind "$INTERNAL_ROOT" movies); ps=$(count_kind "$INTERNAL_ROOT" tv)
+  fi
+  if [ -n "$ARCHIVE_ROOT" ] && ! is_mounted "$ARCHIVE_ROOT"; then offline=$(archived_offline_count); fi
+  jq -n -c --arg running "$running" --argjson pm "$pm" --argjson ps "$ps" --argjson offline "$offline" \
+    --argjson archive_configured "$([ -n "$ARCHIVE_ROOT" ] && echo true || echo false)" \
+    --argjson containers "$(containers_json)" --argjson drives "$(printf '%s\n' "$drives" | jq -s -c '.')" \
+    '{running_data_root: (if $running == "" then null else $running end), drives: $drives,
+      pending_sync: {movies: $pm, tv: $ps}, archived_offline: $offline,
+      archive_configured: $archive_configured, containers: $containers}'
+}
+
 cmd_status() {
+  case "${1:-}" in
+    "") ;;
+    --json) cmd_status_json; return ;;
+    *) die "unknown option: $1" ;;
+  esac
   load_config
   local running; running=$(running_data_root)
   if [ -n "$running" ]; then echo "Running data root: $running"; else echo "Running data root: (stack not running)"; fi
@@ -604,6 +662,55 @@ find_titles() {
     '.[] | select(((.title | ascii_downcase | contains($q)) or ((.title + " (" + (.year | tostring) + ")") | ascii_downcase | contains($q))) and (.path | startswith($prefix))) | {id, title, year, path}'
 }
 
+# find archive|restore TERM: JSON array of {app,id,title,year,path} for the web UI's title picker.
+# Same matching and path prefix as archive/restore, so what it lists is what they would move.
+cmd_find() {
+  local dir=${1:-} term=${2:-} from
+  case "$dir" in
+    archive) from=/data/media/ ;;
+    restore) from=/data/archive/ ;;
+    *) die "usage: mediactl find archive|restore TERM" ;;
+  esac
+  case "$term" in
+    -*) die "unknown option: $term" ;;
+    *[![:space:]]*) ;;
+    *) die "empty title term: refusing to match everything" ;;
+  esac
+  load_config
+  require_archive_ready
+  {
+    find_titles radarr "$term" "$from" | jq -c '. + {app: "radarr"}'
+    find_titles sonarr "$term" "$from" | jq -c '. + {app: "sonarr"}'
+  } | jq -s -c 'sort_by(.title)'
+}
+
+# library: every title Radarr/Sonarr knows, with size and where it lives (JSON, for the web UI), plus
+# the titles still sitting on the internal drive waiting for `sync`.
+cmd_library() {
+  load_config
+  local running titles='[]' err=null pend='[]' r s
+  if [ -z "$(env_get RADARR_API_KEY)" ]; then die "RADARR_API_KEY is not set in .env"; fi
+  if [ -z "$(env_get SONARR_API_KEY)" ]; then die "SONARR_API_KEY is not set in .env"; fi
+  running=$(running_data_root)
+  if r=$(arr_api radarr GET /movie 2>/dev/null) && s=$(arr_api sonarr GET /series 2>/dev/null); then
+    titles=$(jq -n -c --argjson r "$r" --argjson s "$s" '
+      def loc: if startswith("/data/archive/") then "archive" elif startswith("/data/media/") then "library" else "other" end;
+      ([$r[] | {app: "radarr", id, title, year, path, size_bytes: (.sizeOnDisk // 0)}]
+       + [$s[] | {app: "sonarr", id, title, year, path, size_bytes: (.statistics.sizeOnDisk // 0)}])
+      | map(. + {location: (.path | loc)}) | sort_by(.title | ascii_downcase)')
+  else
+    err='"Radarr/Sonarr are not reachable (is the stack running?)"'
+  fi
+  if is_mounted "$SSD_ROOT" && [ -d "$INTERNAL_ROOT/media" ]; then
+    pend=$(list_titles "$INTERNAL_ROOT" | while IFS="$(printf '\t')" read -r kind name; do
+        kb=$(du -sk "$INTERNAL_ROOT/media/$kind/$name" 2>/dev/null | awk '{print $1+0}')
+        jq -n -c --arg kind "$kind" --arg name "$name" --argjson kb "${kb:-0}" '{kind: $kind, name: $name, size_kb: $kb}'
+      done | jq -s -c '.')
+  fi
+  jq -n -c --arg running "$running" --argjson err "$err" --argjson titles "$titles" --argjson pend "$pend" \
+    '{running_data_root: (if $running == "" then null else $running end), arr_error: $err, titles: $titles, internal_pending: $pend}'
+}
+
 # torrent_hashes APP ID: lowercase info-hashes of releases grabbed for that title.
 torrent_hashes() {
   local url="/history/movie?movieId=$2&eventType=1"
@@ -691,10 +798,11 @@ ask_yes() { # ask_yes PROMPT: true only on an interactive "y"
 
 cmd_move() {
   local dir=$1; shift
-  local yes=0 rm_torrents=0 all=0 terms=() arg
+  local yes=0 rm_torrents=0 all=0 dry=0 terms=() arg
   for arg in "$@"; do
     case "$arg" in
       --yes) yes=1 ;;
+      --dry-run) dry=1 ;;
       --remove-torrents) rm_torrents=1 ;;
       --all) all=1 ;;
       -*) die "unknown option: $arg" ;;
@@ -736,6 +844,7 @@ cmd_move() {
   echo "Will $dir:"
   jq -r '"  movie  [\(.id)] \(.title) (\(.year))  \(.path)"' "$work/radarr.jsonl"
   jq -r '"  show   [\(.id)] \(.title) (\(.year))  \(.path)"' "$work/sonarr.jsonl"
+  if [ "$dry" -eq 1 ]; then rm -rf "$work"; echo "Dry run only. Re-run without --dry-run to move."; return 0; fi
   if [ "$yes" -ne 1 ]; then
     if [ ! -t 0 ]; then rm -rf "$work"; die "not an interactive shell: pass --yes to confirm the list above"; fi
     if ! ask_yes "Proceed?"; then rm -rf "$work"; echo "Cancelled."; return 0; fi
@@ -794,11 +903,14 @@ Usage: mediactl <command> [options]
   up [--main|--internal|--archive] [--dry-run]   start the stack in the right mode
   stop [--down]                                  stop the stack (--down also removes containers)
   dashboard [--once] [--interval SECS]           live terminal dashboard (q quits)
-  status                                         drives, free space, running mode
+  status [--json]                                drives, free space, running mode
+  web [--port N]                                 local web interface (127.0.0.1 only)
   sync [--yes]                                   move internal-drive media to the SSD
   init-archive                                   register archive folders in the apps
-  archive [--yes] [--all] [--remove-torrents] TITLE... move titles to the archive drive
-  restore [--yes] [--all] TITLE...                       move titles back from the archive drive
+  library                                        every title with size and location (JSON)
+  find archive|restore TERM                      list titles that archive/restore would match (JSON)
+  archive [--yes] [--dry-run] [--all] [--remove-torrents] TITLE... move titles to the archive drive
+  restore [--yes] [--dry-run] [--all] TITLE...           move titles back from the archive drive
 EOF
 }
 
@@ -810,7 +922,10 @@ main() {
     up) cmd_up "$@" ;;
     stop) cmd_stop "$@" ;;
     dashboard) cmd_dashboard "$@" ;;
-    status) cmd_status ;;
+    status) cmd_status "$@" ;;
+    web) exec python3 "$MEDIACTL_DIR/webui/server.py" "$@" ;;
+    find) cmd_find "$@" ;;
+    library) cmd_library ;;
     sync) cmd_sync "$@" ;;
     init-archive) cmd_init_archive ;;
     archive) cmd_move archive "$@" ;;

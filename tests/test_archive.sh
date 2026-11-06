@@ -386,3 +386,79 @@ test_jellyfin_uses_mediabrowser_authorization_header() {
   assert_contains "$(cat "$TMP/curl.log")" 'Authorization: MediaBrowser Token="jk"'
   assert_not_contains "$(cat "$TMP/curl.log")" "X-Emby-Token"
 }
+
+test_find_lists_matches_for_both_apps_as_json() {
+  archive_ready; resp "GET /api/v3/movie" "$MOVIES"; resp "GET /api/v3/series" '[{"id":7,"title":"Heat Wire","year":2002,"path":"/data/media/tv/Heat Wire"}]'
+  out=$(cmd_find archive heat)
+  printf '%s' "$out" | jq -e 'map({app,id}) == [{app:"radarr",id:1},{app:"radarr",id:2},{app:"sonarr",id:7}]' >/dev/null \
+    || fail "unexpected JSON: $out"
+}
+
+test_find_restore_looks_under_archive_prefix() {
+  archive_ready; resp "GET /api/v3/movie" "$MOVIES"
+  out=$(cmd_find restore alien)
+  printf '%s' "$out" | jq -e 'map(.id) == [3]' >/dev/null || fail "unexpected JSON: $out"
+}
+
+test_find_refuses_empty_terms_options_and_bad_direction() {
+  archive_ready
+  if out=$( (cmd_find archive "  ") 2>&1 ); then fail "blank term"; fi
+  assert_contains "$out" "empty title term"
+  if out=$( (cmd_find archive --all) 2>&1 ); then fail "option as term"; fi
+  assert_contains "$out" "unknown option"
+  if out=$( (cmd_find move heat) 2>&1 ); then fail "bad direction"; fi
+  assert_contains "$out" "usage: mediactl find"
+}
+
+test_archive_dry_run_prints_plan_and_changes_nothing() {
+  archive_ready; resp "GET /api/v3/movie" "$MOVIES"
+  out=$(cmd_move archive --dry-run Heat </dev/null)
+  assert_contains "$out" "Matched: 2 movie(s), 0 show(s)"
+  assert_contains "$out" "Will archive:"
+  assert_contains "$out" "Dry run only"
+  assert_not_contains "$(cat "$TMP/curl.log")" "-X PUT"
+}
+
+test_restore_dry_run_changes_nothing() {
+  archive_ready; resp "GET /api/v3/movie" "$MOVIES"
+  out=$(cmd_move restore --dry-run Alien </dev/null)
+  assert_contains "$out" "Will restore:"
+  assert_not_contains "$(cat "$TMP/curl.log")" "-X PUT"
+}
+
+test_dry_run_still_refuses_when_stack_not_running() {
+  archive_ready; resp "GET /api/v3/movie" "$MOVIES"
+  : > "$TMP/docker_inspect_src"
+  if out=$( (cmd_move archive --dry-run Heat </dev/null) 2>&1 ); then fail "should refuse"; fi
+  assert_contains "$out" "stack is not running"
+}
+
+test_library_lists_titles_with_size_and_location() {
+  resp "GET /api/v3/movie" '[{"id":1,"title":"Heat","year":1995,"path":"/data/media/movies/Heat (1995)","sizeOnDisk":5000},{"id":3,"title":"Alien","year":1979,"path":"/data/archive/movies/Alien (1979)"}]'
+  resp "GET /api/v3/series" '[{"id":7,"title":"The Wire","year":2002,"path":"/data/media/tv/The Wire","statistics":{"sizeOnDisk":9000}}]'
+  out=$(cmd_library)
+  printf '%s' "$out" | jq -e '.arr_error == null and (.titles | map({app,id,location,size_bytes})) ==
+    [{app:"radarr",id:3,location:"archive",size_bytes:0},{app:"radarr",id:1,location:"library",size_bytes:5000},{app:"sonarr",id:7,location:"library",size_bytes:9000}]' >/dev/null \
+    || fail "unexpected JSON: $out"
+}
+
+test_library_includes_internal_pending_titles_with_sizes() {
+  resp "GET /api/v3/movie" '[]'; resp "GET /api/v3/series" '[]'
+  mkdir -p "$TMP/internal/media/movies/Old Film (1999)" "$TMP/internal/media/tv/Old Show"
+  head -c 2048 /dev/zero > "$TMP/internal/media/movies/Old Film (1999)/f.mkv"
+  out=$(cmd_library)
+  printf '%s' "$out" | jq -e '.internal_pending | map(.kind + ":" + .name) == ["movies:Old Film (1999)","tv:Old Show"] and (.[0].size_kb > 0)' >/dev/null \
+    || fail "unexpected JSON: $out"
+}
+
+test_library_reports_unreachable_apps_instead_of_failing() {
+  : > "$TMP/resp/FAIL_GET__api_v3_movie"
+  out=$(cmd_library)
+  printf '%s' "$out" | jq -e '.arr_error != null and .titles == []' >/dev/null || fail "unexpected JSON: $out"
+}
+
+test_library_requires_api_keys() {
+  printf 'DATA_ROOT=%s\n' "$TMP/ssd" > "$TMP/.env"
+  if out=$( (cmd_library) 2>&1 ); then fail "needs keys"; fi
+  assert_contains "$out" "RADARR_API_KEY is not set"
+}

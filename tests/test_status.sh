@@ -59,3 +59,37 @@ test_dashboard_rejects_bad_options() {
   if out=$( (cmd_dashboard --bogus) 2>&1 ); then fail "unknown flag"; fi
   assert_contains "$out" "unknown option: --bogus"
 }
+
+test_status_json_reports_drives_pending_sync_and_running_root() {
+  mkdir -p "$TMP/internal/media/movies/Pending Movie"
+  printf '/host_mnt%s' "$TMP/ssd" > "$TMP/docker_inspect"
+  out=$(cmd_status --json)
+  printf '%s' "$out" | jq -e --arg root "$TMP/ssd" '
+    .running_data_root == $root and .archive_configured == true
+    and (.drives | map(.label)) == ["SSD","Internal","Archive"]
+    and (.drives[0].mounted == true) and (.drives[0].free_kb | type) == "number"
+    and .pending_sync == {movies:1, tv:0} and .containers == []' >/dev/null || fail "unexpected JSON: $out"
+}
+
+test_status_json_flags_unmounted_drive_with_null_counts() {
+  MEDIACTL_FAKE_MOUNTED=""
+  out=$(cmd_status --json)
+  printf '%s' "$out" | jq -e '.drives[0] | .mounted == false and .free_kb == null and .movies == null' >/dev/null \
+    || fail "unexpected JSON: $out"
+}
+
+test_status_json_lists_containers_with_health() {
+  cat > "$TMP/bin/docker" <<'EOS'
+#!/usr/bin/env bash
+case "$*" in *" ps "*) printf 'radarr|running|\nvpn|running|healthy\nsonarr|exited|\n' ;; esac
+exit 0
+EOS
+  out=$(cmd_status --json)
+  printf '%s' "$out" | jq -e '.containers == [{service:"radarr",state:"running",health:""},{service:"vpn",state:"running",health:"healthy"},{service:"sonarr",state:"exited",health:""}]' >/dev/null \
+    || fail "unexpected containers: $out"
+}
+
+test_status_rejects_unknown_option() {
+  if out=$( (cmd_status --bogus) 2>&1 ); then fail "unknown option"; fi
+  assert_contains "$out" "unknown option: --bogus"
+}

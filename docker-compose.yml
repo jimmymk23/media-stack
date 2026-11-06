@@ -59,11 +59,11 @@ services:
     # Uncomment/enable below ports if VPN is used/enabled
     ports:
       # qbittorrent ports
-      - 5080:5080
+      - 127.0.0.1:5080:5080
       - 6881:6881
       - 6881:6881/udp
       # prowlarr ports
-      - 9696:9696
+      - 127.0.0.1:9696:9696
     volumes:
       - gluetun-data:/gluetun
     restart: "unless-stopped"
@@ -99,7 +99,7 @@ services:
 
     ## Comment/Disable below ports if VPN is enabled
     # ports:
-    #   - 5080:5080
+    #   - 127.0.0.1:5080:5080
     #   - 6881:6881
     #   - 6881:6881/udp
     restart: "unless-stopped"
@@ -119,7 +119,7 @@ services:
       - TZ=UTC
       - UMASK=002
     ports:
-      - 7878:7878
+      - 127.0.0.1:7878:7878
     volumes:
       - radarr-config:/config
       - ${DATA_ROOT:-/Volumes/MediaServer/data}:/data
@@ -143,7 +143,7 @@ services:
       - sonarr-config:/config
       - ${DATA_ROOT:-/Volumes/MediaServer/data}:/data
     ports:
-      - 8989:8989
+      - 127.0.0.1:8989:8989
     restart: unless-stopped
 
   prowlarr:
@@ -168,7 +168,7 @@ services:
 
     # Comment below ports if VPN is enabled.
     # ports:
-    #   - 9696:9696
+    #   - 127.0.0.1:9696:9696
     restart: unless-stopped
 
   recommendarr:
@@ -185,7 +185,7 @@ services:
     volumes:
       - recommendarr-data:/app/server/data
     ports:
-      - 3000:3000
+      - 127.0.0.1:3000:3000
     restart: unless-stopped
 
   seerr:
@@ -295,7 +295,7 @@ services:
       - bazarr-config:/config
       - ${DATA_ROOT:-/Volumes/MediaServer/data}/media:/data/media
     ports:
-      - 6767:6767
+      - 127.0.0.1:6767:6767
     restart: unless-stopped
 
   # Unpackerr: extracts RAR/ZIP releases so Radarr/Sonarr can import them.
@@ -341,7 +341,7 @@ services:
     volumes:
       - maintainerr-data:/opt/data
     ports:
-      - 6246:6246
+      - 127.0.0.1:6246:6246
     restart: unless-stopped
 
   # Homarr: dashboard that links to (and can show status of) every service in the stack.

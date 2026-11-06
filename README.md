@@ -58,11 +58,14 @@ Container paths are the same in every mode, so Radarr, Sonarr and Jellyfin need 
 | `./mediactl up [--main\|--internal\|--archive] [--dry-run]` | Start the stack in the detected (or forced) mode |
 | `./mediactl stop [--down]` | Stop the stack, keeping containers (`--down` also removes them; config volumes are kept). Restart with `./mediactl up` |
 | `./mediactl dashboard [--once] [--interval SECS]` | Live terminal dashboard: drives, container health, VPN IP check. Refreshes every 5s; `q` quits |
-| `./mediactl status` | Drives, free space, running mode, pending sync |
+| `./mediactl status [--json]` | Drives, free space, running mode, pending sync (`--json` is what the web interface reads) |
+| `./mediactl web [--port N]` | Local web interface on `127.0.0.1:7600` (see "Web interface" below) |
 | `./mediactl sync [--yes]` | Move internal-drive media to the SSD. Dry run by default; verifies the copy before deleting internal files |
 | `./mediactl init-archive` | One-time: register the archive folders in Radarr, Sonarr and Jellyfin |
-| `./mediactl archive [--yes] [--all] [--remove-torrents] TITLE...` | Move titles to the archive drive. `--all` is needed if more than 25 titles match; non-interactive shells need `--yes` |
-| `./mediactl restore [--yes] [--all] TITLE...` | Move titles back from the archive drive |
+| `./mediactl library` | Every Radarr/Sonarr title with size and location, plus titles waiting on the internal drive (JSON) |
+| `./mediactl find archive\|restore TERM` | List matching titles as JSON (what `archive`/`restore` would match) |
+| `./mediactl archive [--yes] [--dry-run] [--all] [--remove-torrents] TITLE...` | Move titles to the archive drive. `--dry-run` prints the plan and changes nothing. `--all` is needed if more than 25 titles match; non-interactive shells need `--yes` |
+| `./mediactl restore [--yes] [--dry-run] [--all] TITLE...` | Move titles back from the archive drive |
 
 Notes:
 
@@ -299,6 +302,8 @@ COMPOSE_PROFILES=vpn,recommendarr docker compose up -d  # With VPN
 # COMPOSE_PROFILES=no-vpn,recommendarr docker compose up -d  # Without VPN
 ```
 
+With `mediactl`, set `ENABLE_RECOMMENDARR=true` in `.env` and `./mediactl up` (or the web page's Start button) starts it in the right storage mode. The variable can also be set for one run: `ENABLE_RECOMMENDARR=true ./mediactl up`.
+
 ## Setup order
 
 Configure the apps in this order, since each step uses what the previous one set up:
@@ -424,6 +429,22 @@ Unpackerr is configured entirely from `docker-compose.yml`: it watches `/data/to
 
 Deleting a title through Radarr/Sonarr removes the media copy, but a seeding torrent keeps its own hardlink to the data, so disk space is freed only when the torrent is removed from qBittorrent too.
 
+### Web interface
+
+`./mediactl web` serves a small page at http://127.0.0.1:7600 (this Mac only) for the things above.
+
+- **Status:** drives and free space, pending sync, and the containers. Running containers that have a web UI (Radarr, Sonarr, Prowlarr, qBittorrent, Seerr, Jellyfin, Bazarr, Maintainerr, Homarr, Recommendarr) are links to it.
+- **Storage:** the whole library (everything Radarr and Sonarr know about) with size and location. Filter, sort by size, tick titles, then **Archive selected** or **Restore selected**. Below it, the titles waiting on the internal drive with **Preview sync**, and Start/Stop. Sync stays all-or-nothing on purpose: the stack only sees one drive at a time, so a partial sync would leave the rest looking missing in Radarr/Sonarr.
+
+Every move is two steps: **Preview** shows exactly what `mediactl` would do (it runs the `--dry-run` form), and **Confirm** runs it only if the plan has not changed since the preview.
+
+It runs on the Mac, not in a container, because `mediactl` needs the Mac's drives, `rsync` and the docker CLI, and so that it keeps working while `stop`/`sync` take the containers down. It needs Python 3 and `jq`.
+
+- Run it at login: `webui/install.sh` (remove with `webui/install.sh uninstall`; log at `~/Library/Logs/mediactl-web.log`). If it cannot read your external drives, allow `python3` under System Settings > Privacy & Security > Removable Volumes.
+- Requests are checked for a local `Host`/`Origin` and a token kept in `~/.config/mediactl-web/token` (mode 0600). There is no other login, so anyone who can use your Mac account can use it. Do not expose the port to your network.
+- Homarr tile: in Homarr add an app tile with the address `http://localhost:7600`, or an iFrame widget pointing at it (the page already allows being framed by `localhost:7575`; set `MEDIACTL_WEB_FRAME_ORIGINS` if Homarr is on another origin). Homarr itself cannot run archive/restore, so it only links to this page.
+- `MEDIACTL_WEB_PORT` changes the port; it is a shell-environment variable like the other `MEDIACTL_*` ones.
+
 ### Homarr (dashboard)
 
 1. Open Homarr at http://localhost:7575 and create the admin account.
@@ -451,14 +472,38 @@ Install in Jellyfin at http://localhost:8096 --> Dashboard --> Plugins. Restart 
 - **Recyclarr, Bazarr or Unpackerr can't connect to Radarr/Sonarr (401):** `RADARR_API_KEY`/`SONARR_API_KEY` are empty or wrong in `.env`. Fix them and re-run `./mediactl up`.
 - **FlareSolverr unreachable from Prowlarr:** use `http://localhost:8191/` (not a container name), and recreate it after any VPN container recreate: `docker compose --profile vpn up -d`.
 
+## Access from other devices
+
+**Same network.** Jellyfin (8096), Seerr (5055) and Homarr (7575) are published on all interfaces, so any device on your Wi-Fi can open them at the Mac's address, e.g. `http://192.168.68.100:8096`. Give the Mac a DHCP reservation in your router so the address stays fixed, and allow Docker's incoming connections if the macOS firewall asks. Radarr, Sonarr, Prowlarr, qBittorrent, Bazarr, Maintainerr and Recommendarr are bound to `127.0.0.1` in `docker-compose.yml` and are only reachable from the Mac itself. To open one to the LAN, remove the `127.0.0.1:` prefix and run `./mediactl up`.
+
+**From anywhere (private network).** Use [Tailscale](https://tailscale.com) rather than forwarding router ports:
+
+1. `brew install --cask tailscale` on the Mac, sign in, and install Tailscale on your phone and laptop with the same account.
+2. Open `http://<mac-tailnet-name>:8096` (or the Mac's `100.x.y.z` address) from any of those devices; Jellyfin's apps take the same URL as the server address.
+3. Keep the Mac awake (System Settings > Energy > prevent automatic sleeping), otherwise the services disappear when it sleeps.
+4. Never forward these ports on your router.
+
+The `mediactl web` page stays on `127.0.0.1` on purpose: it can move and delete media and has no login. Homarr's tiles and the web page's container links use `localhost`, so they only work on the Mac itself; on other devices use the addresses above.
+
 ## Configure Recommendarr
 
-Recommendarr is an AI based movies/tvshows recommendation tool. To use this you will need any OpenAI API URL and API key with atleast one LLM model running. You can host your own OpenAI server with AI model using ollama or LM Studio. Or you can check `https://openrouter.ai` for limited-free LLMs.
+Recommendarr is an AI based movies/tvshows recommendation tool. It needs an OpenAI-compatible API; this setup uses **Ollama running natively on the Mac** (not in Docker, so it can use the Apple GPU).
+
+One-time Ollama setup on the host:
+
+```bash
+brew install ollama
+brew services start ollama    # serves on 127.0.0.1:11434 and restarts at login
+ollama pull llama3.1:8b       # any chat model works; 8B-class fits in 16 GB of RAM
+curl -s localhost:11434/api/tags   # should list the model
+```
+
+From inside the Recommendarr container the host is `host.docker.internal`, so the API URL is `http://host.docker.internal:11434/v1`. Ollama ignores the API key, but the field cannot be empty: enter any text, for example `ollama`.
 
 - Open Recommendarr at http://localhost:3000
 - Login with default username `admin` and password `1234`
 - Settings --> Account --> Change Password and change your admin password
-- Settings --> AI service --> API URL (Add OpenAI server API URL) --> API Key (Add OpenAPI server API key) --> Fetch available models --> Set Max tokens (best to keep it under 2000) --> Set Temperature (Best to keep at 0.8)
+- Settings --> AI service --> API URL (`http://host.docker.internal:11434/v1`) --> API Key (any text, e.g. `ollama`) --> Fetch available models --> Set Max tokens (best to keep it under 2000) --> Set Temperature (Best to keep at 0.8)
 - Settings --> Sonarr --> Sonarr URL (http://sonarr:8989) --> API Keys (Sonarr API Key) --> Test Connection --> Save Sonarr setting
 - Settings --> Radarr --> Radarr URL (http://radarr:7878) --> API Keys (Radarr API Key) --> Test Connection --> Save Radarr setting
 - Settings --> Jellyfin --> Jellyfin URL (http://jellyfin:8096) --> API Keys (Jellyfin API Key) --> User ID (Add your jellyfin user id) --> Test Connection --> Save Jellyfin settings

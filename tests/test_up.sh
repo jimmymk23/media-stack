@@ -83,3 +83,15 @@ test_stop_down_flag_and_unknown_option() {
   if out=$( (cmd_stop --bogus) 2>&1 ); then fail "unknown flag"; fi
   assert_contains "$out" "unknown option: --bogus"
 }
+
+test_up_adds_recommendarr_profile_only_when_enabled() {
+  out=$(cmd_up --dry-run)
+  assert_not_contains "$out" "recommendarr"
+  printf 'ENABLE_RECOMMENDARR=true\n' >> "$TMP/.env"
+  out=$(cmd_up --dry-run)
+  assert_contains "$out" "--profile recommendarr"
+  assert_contains "$out" "recommendarr: on"
+  grep -v ENABLE_RECOMMENDARR "$TMP/.env" > "$TMP/.env.new"; mv "$TMP/.env.new" "$TMP/.env"
+  out=$(cmd_up --dry-run)
+  assert_not_contains "$out" "recommendarr"
+}

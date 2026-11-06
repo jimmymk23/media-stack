@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mediactl-token" content="__TOKEN__">
+<title>Media stack</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #5d6677; --line: #dde1e8;
+    --accent: #2563eb; --accent-text: #ffffff; --ok: #15803d; --bad: #b91c1c; --warn: #a16207;
+    --code: #eef0f4; --row: #f0f3fb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171d; --panel: #1c212a; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340;
+      --accent: #5b8def; --accent-text: #0b1020; --ok: #4ade80; --bad: #f87171; --warn: #facc15;
+      --code: #11141a; --row: #232a38;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  h2 { font-size: 13px; margin: 18px 0 6px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  h2.in-card { margin-top: 0; }
+  a { color: var(--accent); }
+  nav { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+  nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; color: var(--muted); font: inherit; cursor: pointer; }
+  nav button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  section[hidden] { display: none; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.path { color: var(--muted); font-size: 12px; word-break: break-all; }
+  tr.sel td { background: var(--row); }
+  pre { background: var(--code); border-radius: 6px; font: 13px/1.4 ui-monospace, Menlo, monospace; padding: 10px; margin: 8px 0 0; overflow: auto; max-height: 320px; white-space: pre-wrap; word-break: break-word; }
+  button.act { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 6px; padding: 7px 14px; font: inherit; cursor: pointer; }
+  button.act.danger { background: var(--bad); color: #fff; }
+  button.act.quiet { background: none; color: var(--text); border: 1px solid var(--line); }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=text], select { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; }
+  input[type=text] { min-width: 220px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 8px 0; }
+  .grow { flex: 1; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); } .muted { color: var(--muted); }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); font-size: 12px; }
+  .scroll { max-height: 440px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+  .scroll table th { position: sticky; top: 0; background: var(--panel); }
+  #error { display: none; margin-bottom: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Media stack</h1>
+  <div id="error" class="card bad" role="alert"></div>
+  <nav role="tablist">
+    <button role="tab" data-tab="status" aria-selected="true">Status</button>
+    <button role="tab" data-tab="storage" aria-selected="false">Storage</button>
+  </nav>
+
+  <section id="tab-status">
+    <div class="row"><span id="mode" class="badge muted">loading</span><button class="act quiet" id="refresh">Refresh</button></div>
+    <h2>Drives</h2><div class="card"><table id="drives"></table></div>
+    <div id="notes"></div>
+    <h2>Containers</h2><div class="card"><table id="containers"></table></div>
+  </section>
+
+  <section id="tab-storage" hidden>
+    <div class="card">
+      <h2 class="in-card">Library</h2>
+      <p class="muted" id="lib-help">Everything Radarr and Sonarr know about. Tick titles, then archive them to the archive drive or restore them back. Sort by size to see what frees the most space.</p>
+      <div id="lib-error" class="warn"></div>
+      <div class="row">
+        <input type="text" id="filter" placeholder="Filter by title" aria-label="Filter by title">
+        <select id="where" aria-label="Location">
+          <option value="all">All locations</option>
+          <option value="library">Main library</option>
+          <option value="archive">Archive drive</option>
+        </select>
+        <select id="sort" aria-label="Sort">
+          <option value="name">Sort: name</option>
+          <option value="size">Sort: size (largest first)</option>
+        </select>
+        <button class="act quiet" id="lib-refresh">Reload</button>
+      </div>
+      <div class="row">
+        <span id="lib-summary" class="muted grow"></span>
+        <button class="act quiet" id="sel-all">Select shown</button>
+        <button class="act quiet" id="sel-none">Clear</button>
+      </div>
+      <div class="scroll"><table id="library"></table></div>
+      <div class="row">
+        <label id="rt-label"><input type="checkbox" id="rt"> When archiving, also remove the matching torrents from qBittorrent (frees main-library space)</label>
+      </div>
+      <div class="row">
+        <button class="act" id="do-archive" disabled>Archive selected</button>
+        <button class="act" id="do-restore" disabled>Restore selected</button>
+        <span id="sel-note" class="muted"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 class="in-card">Internal drive</h2>
+      <p class="muted">Sync moves everything on the internal drive to the SSD in one go. It cannot be done title by title: the stack only sees one drive at a time, so titles left behind would show as missing in Radarr/Sonarr.</p>
+      <div id="pending"></div>
+      <div class="row"><button class="act" id="preview-sync">Preview sync</button><span class="muted">Stops qBittorrent, Radarr, Sonarr and Jellyfin while it runs, then restarts the stack.</span></div>
+    </div>
+
+    <div class="card">
+      <h2 class="in-card">Stack</h2>
+      <div class="row">
+        <button class="act" id="up">Start (up)</button>
+        <button class="act quiet" id="stop">Stop</button>
+        <button class="act quiet" id="down">Stop and remove containers</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel" class="card" hidden>
+    <strong id="panel-title"></strong>
+    <pre id="panel-text"></pre>
+    <div class="row" id="panel-actions"></div>
+  </section>
+</main>
+
+<script>
+const TOKEN = document.querySelector('meta[name="mediactl-token"]').content;
+const $ = (id) => document.getElementById(id);
+let busy = false;
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method, headers: { 'X-Mediactl-Token': TOKEN, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function showError(err) { const e = $('error'); e.textContent = err ? String(err.message || err) : ''; e.style.display = err ? 'block' : 'none'; }
+// Everything is built with textContent/DOM nodes: titles and paths come from outside, never innerHTML.
+function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
+function fmtBytes(b) {
+  if (b === null || b === undefined) return '-';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0, v = b;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + ' ' + units[i];
+}
+const fmtKb = (kb) => (kb === null || kb === undefined ? '-' : fmtBytes(kb * 1024));
+
+// ---- tabs
+function showTab(name) {
+  document.querySelectorAll('nav button').forEach((x) => x.setAttribute('aria-selected', String(x.dataset.tab === name)));
+  for (const t of ['status', 'storage']) $('tab-' + t).hidden = t !== name;
+  if (name === 'status') loadStatus(); else loadLibrary();
+}
+document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+
+// ---- status
+function fillTable(table, head, rows) {
+  table.replaceChildren();
+  const tr = el('tr'); head.forEach((h) => tr.append(el('th', h))); table.append(tr);
+  rows.forEach((cells) => { const r = el('tr'); cells.forEach((c) => r.append(c)); table.append(r); });
+}
+function containerCell(c) {
+  const td = el('td');
+  if (c.ui_port && c.state === 'running') {
+    const a = el('a', c.service); a.href = 'http://' + location.hostname + ':' + c.ui_port + '/'; a.target = '_blank'; a.rel = 'noopener';
+    a.title = 'Open ' + c.service + ' (port ' + c.ui_port + ')'; td.append(a);
+  } else td.textContent = c.service;
+  return td;
+}
+async function loadStatus() {
+  try {
+    const s = await api('GET', '/api/status'); showError(null);
+    const mode = $('mode');
+    mode.textContent = s.running_data_root ? 'running on ' + s.running_data_root : 'stack not running';
+    mode.className = 'badge ' + (s.running_data_root ? 'ok' : 'warn');
+    fillTable($('drives'), ['Drive', 'Path', 'State', 'Free', 'Movies', 'Shows'], s.drives.map((d) => [
+      el('td', d.label), el('td', d.path), el('td', d.mounted ? 'mounted' : 'NOT MOUNTED', d.mounted ? 'ok' : 'bad'),
+      el('td', fmtKb(d.free_kb), 'num'), el('td', d.mounted ? String(d.movies) : '-', 'num'), el('td', d.mounted ? String(d.tv) : '-', 'num'),
+    ]));
+    const notes = $('notes'); notes.replaceChildren();
+    if (s.pending_sync.movies + s.pending_sync.tv > 0)
+      notes.append(el('div', 'Pending sync: ' + s.pending_sync.movies + ' movie(s), ' + s.pending_sync.tv + ' show(s) on the internal drive. Use the Storage tab.', 'card warn'));
+    if (s.archived_offline > 0)
+      notes.append(el('div', s.archived_offline + ' archived title(s) are offline: plug in the archive drive and start the stack.', 'card warn'));
+    fillTable($('containers'), ['Container', 'State'], s.containers.map((c) => {
+      const good = c.state === 'running' && (c.health === '' || c.health === 'healthy');
+      return [containerCell(c), el('td', c.state + (c.health ? ' (' + c.health + ')' : ''), good ? 'ok' : 'bad')];
+    }));
+    if (s.containers.length === 0) { const r = el('tr'); r.append(el('td', 'no containers: start the stack', 'muted')); $('containers').append(r); }
+  } catch (e) { showError(e); }
+}
+$('refresh').addEventListener('click', loadStatus);
+
+// ---- panel: plan preview, confirm, job log
+function panelOpen(title, text, actions) {
+  $('panel').hidden = false; $('panel-title').textContent = title; $('panel-text').textContent = text;
+  $('panel-actions').replaceChildren(...actions);
+  $('panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function button(label, cls, fn) { const b = el('button', label, 'act ' + (cls || '')); b.addEventListener('click', fn); return b; }
+function panelClose() { $('panel').hidden = true; }
+function confirmThen(title, message, yes) {
+  panelOpen(title, message, [button('Confirm', 'danger', yes), button('Cancel', 'quiet', panelClose)]);
+}
+
+async function watchJob(jobId, title) {
+  busy = true; let since = 0, text = '';
+  panelOpen(title + ' (running)', '', []);
+  for (;;) {
+    let j;
+    try { j = await api('GET', '/api/jobs/' + jobId + '?since=' + since); } catch (e) { showError(e); break; }
+    if (j.lines.length) { text += j.lines.join('\n') + '\n'; $('panel-text').textContent = text; $('panel-text').scrollTop = 1e9; }
+    since = j.next;
+    if (j.state !== 'running') {
+      panelOpen(title + (j.state === 'done' ? ' (finished)' : ' (failed, exit ' + j.rc + ')'), text, [button('Close', 'quiet', panelClose)]);
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  busy = false; selected.clear(); loadStatus(); if (!$('tab-storage').hidden) loadLibrary();
+}
+async function startAction(path, body, title) {
+  try { const r = await api('POST', path, body); showError(null); watchJob(r.job, title); } catch (e) { showError(e); }
+}
+
+// expected: how many titles the user ticked. The preview's "Matched: N movie(s), M show(s)" line must agree,
+// otherwise the title search caught something else too and we refuse to offer the confirm button.
+async function previewThenConfirm(body, title, verb, expected) {
+  try {
+    const plan = await api('POST', '/api/plan', body); showError(null);
+    const m = /Matched: (\d+) movie\(s\), (\d+) show\(s\)/.exec(plan.plan);
+    const matched = m ? Number(m[1]) + Number(m[2]) : null;
+    const mismatch = expected !== undefined && matched !== null && matched !== expected;
+    const actions = [];
+    if (!mismatch) actions.push(button(verb, 'danger', async () => {
+      try { const r = await api('POST', '/api/run', { plan_id: plan.plan_id }); showError(null); watchJob(r.job, title); }
+      catch (e) { showError(e); panelClose(); }
+    }));
+    actions.push(button(mismatch ? 'Close' : 'Cancel', 'quiet', panelClose));
+    const warn = mismatch ? 'STOPPED: you ticked ' + expected + ' title(s) but the search matched ' + matched + '. Nothing will run. Untick the look-alike titles or narrow the selection.\n\n' : '';
+    panelOpen(title + ' - preview (nothing has moved yet)', warn + plan.plan, actions);
+  } catch (e) { showError(e); }
+}
+
+// ---- library
+let library = { titles: [], internal_pending: [], arr_error: null };
+const selected = new Set(); // "app:id"
+const keyOf = (t) => t.app + ':' + t.id;
+const WHERE = { library: 'Main library', archive: 'Archive drive', other: 'Other path' };
+
+function shownTitles() {
+  const q = $('filter').value.trim().toLowerCase(), w = $('where').value;
+  const list = library.titles.filter((t) => (w === 'all' || t.location === w) && (!q || t.title.toLowerCase().includes(q)));
+  if ($('sort').value === 'size') list.sort((a, b) => b.size_bytes - a.size_bytes || a.title.localeCompare(b.title));
+  return list;
+}
+function selectedTitles() { return library.titles.filter((t) => selected.has(keyOf(t))); }
+
+function renderLibrary() {
+  const shown = shownTitles(), table = $('library');
+  const head = el('tr'); [['', ''], ['Title', ''], ['Type', ''], ['Where', ''], ['Size', 'num']].forEach(([h, c]) => head.append(el('th', h, c)));
+  table.replaceChildren(head);
+  shown.forEach((t) => {
+    const tr = el('tr'); if (selected.has(keyOf(t))) tr.className = 'sel';
+    const cb = el('input'); cb.type = 'checkbox'; cb.checked = selected.has(keyOf(t));
+    cb.disabled = t.location === 'other'; cb.setAttribute('aria-label', 'Select ' + t.title);
+    cb.addEventListener('change', () => { if (cb.checked) selected.add(keyOf(t)); else selected.delete(keyOf(t)); tr.className = cb.checked ? 'sel' : ''; renderSummary(); });
+    const first = el('td'); first.append(cb);
+    const name = el('td'); name.append(el('strong', t.title + (t.year ? ' (' + t.year + ')' : '')), el('div', t.path, 'path'));
+    tr.append(first, name, el('td', t.app === 'radarr' ? 'Movie' : 'Show'), el('td', WHERE[t.location] || t.location), el('td', fmtBytes(t.size_bytes), 'num'));
+    table.append(tr);
+  });
+  if (shown.length === 0) { const r = el('tr'); const c = el('td', library.titles.length ? 'No titles match the filter.' : 'No titles.', 'muted'); c.colSpan = 5; r.append(c); table.append(r); }
+  renderSummary();
+}
+
+function renderSummary() {
+  const shown = shownTitles(), sel = selectedTitles();
+  const total = shown.reduce((n, t) => n + t.size_bytes, 0), selSize = sel.reduce((n, t) => n + t.size_bytes, 0);
+  $('lib-summary').textContent = shown.length + ' shown (' + fmtBytes(total) + ') of ' + library.titles.length + '. Selected: ' + sel.length + ' (' + fmtBytes(selSize) + ')';
+  const allLib = sel.length > 0 && sel.every((t) => t.location === 'library');
+  const allArc = sel.length > 0 && sel.every((t) => t.location === 'archive');
+  $('do-archive').disabled = !allLib || busy; $('do-restore').disabled = !allArc || busy;
+  $('rt-label').style.opacity = allLib || sel.length === 0 ? 1 : .5;
+  $('sel-note').textContent = sel.length === 0 ? '' : (allLib || allArc) ? '' : 'The selection mixes archive and main-library titles: pick one kind at a time.';
+}
+
+function renderPending() {
+  const box = $('pending'); box.replaceChildren();
+  const p = library.internal_pending;
+  if (!p.length) { box.append(el('p', 'Nothing is waiting on the internal drive.', 'muted')); $('preview-sync').disabled = true; return; }
+  $('preview-sync').disabled = false;
+  const t = el('table'); box.append(t);
+  fillTable(t, ['Waiting on the internal drive', 'Type', 'Size'], p.map((x) => [el('td', x.name), el('td', x.kind === 'movies' ? 'Movie' : 'Show'), el('td', fmtKb(x.size_kb), 'num')]));
+}
+
+async function loadLibrary() {
+  try {
+    library = await api('GET', '/api/library'); showError(null);
+    const keep = new Set(library.titles.map(keyOf)); [...selected].forEach((k) => { if (!keep.has(k)) selected.delete(k); });
+    $('lib-error').textContent = library.arr_error || '';
+    renderLibrary(); renderPending();
+  } catch (e) { showError(e); }
+}
+
+const termFor = (t) => (t.year ? t.title + ' (' + t.year + ')' : t.title);
+function moveSelected(opName) {
+  const sel = selectedTitles(); if (!sel.length || busy) return;
+  const verb = opName === 'archive' ? 'Archive' : 'Restore';
+  previewThenConfirm({ op: opName, terms: sel.map(termFor), remove_torrents: opName === 'archive' && $('rt').checked, all: sel.length > 25 },
+    verb, verb + ' now', sel.length);
+}
+['filter', 'where', 'sort'].forEach((id) => $(id).addEventListener(id === 'filter' ? 'input' : 'change', renderLibrary));
+$('lib-refresh').addEventListener('click', loadLibrary);
+$('sel-all').addEventListener('click', () => { shownTitles().filter((t) => t.location !== 'other').forEach((t) => selected.add(keyOf(t))); renderLibrary(); });
+$('sel-none').addEventListener('click', () => { selected.clear(); renderLibrary(); });
+$('do-archive').addEventListener('click', () => moveSelected('archive'));
+$('do-restore').addEventListener('click', () => moveSelected('restore'));
+
+// ---- storage actions
+$('preview-sync').addEventListener('click', () => { if (!busy) previewThenConfirm({ op: 'sync' }, 'Sync', 'Run sync'); });
+$('up').addEventListener('click', () => { if (!busy) confirmThen('Start the stack', 'Starts every container in the right storage mode for the drives that are mounted.', () => startAction('/api/up', {}, 'Start')); });
+$('stop').addEventListener('click', () => { if (!busy) confirmThen('Stop the stack', 'Stops every container. Downloads and Jellyfin streams will be interrupted.', () => startAction('/api/stop', {}, 'Stop')); });
+$('down').addEventListener('click', () => { if (!busy) confirmThen('Stop and remove containers', 'Stops and removes every container (config volumes are kept). Downloads and Jellyfin streams will be interrupted.', () => startAction('/api/stop', { down: true }, 'Stop and remove')); });
+
+loadStatus();
+</script>
+</body>
+</html>
