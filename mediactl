@@ -98,6 +98,23 @@ resolve_plan() {
 # compose_cmd ARGS...: run docker compose (vpn profile) from the repo directory.
 compose_cmd() { (cd "$MEDIACTL_DIR" && "$DOCKER" compose --profile vpn "$@"); }
 
+# ensure_docker: make sure the Docker daemon answers; on macOS start Docker Desktop and wait for it.
+ensure_docker() {
+  if "$DOCKER" info >/dev/null 2>&1; then return 0; fi
+  local opener="${MEDIACTL_OPEN:-}" timeout="${MEDIACTL_DOCKER_TIMEOUT:-180}" poll="${MEDIACTL_DOCKER_POLL_SECS:-2}" waited=0
+  if [ -z "$opener" ]; then
+    [ "$(uname)" = Darwin ] || die "the Docker daemon is not running; start it and retry"
+    opener=open
+  fi
+  echo "Docker is not running; starting Docker Desktop (waiting up to ${timeout}s)..."
+  "$opener" -g -a Docker >/dev/null 2>&1 || die "could not start Docker Desktop (is it installed?)"
+  until "$DOCKER" info >/dev/null 2>&1; do
+    if [ "$waited" -ge "$timeout" ]; then die "Docker did not become ready within ${timeout}s"; fi
+    sleep "$poll"; waited=$((waited + poll))
+  done
+  echo "Docker is ready."
+}
+
 make_layout() { # make_layout ROOT
   mkdir -p "$1/torrents/movies" "$1/torrents/tv" "$1/media/movies" "$1/media/tv"
 }
@@ -125,6 +142,7 @@ cmd_up() {
     return 0
   fi
   acquire_lock
+  ensure_docker
   make_layout "$ACTIVE_ROOT"
   if [ "$WITH_ARCHIVE" -eq 1 ]; then mkdir -p "$ARCHIVE_ROOT/movies" "$ARCHIVE_ROOT/tv"; fi
   (cd "$MEDIACTL_DIR" && "${cmd[@]}")

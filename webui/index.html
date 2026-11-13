@@ -21,7 +21,9 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
   main { max-width: 960px; margin: 0 auto; padding: 16px; }
-  h1 { font-size: 20px; margin: 0 0 12px; }
+  h1 { font-size: 20px; margin: 0; }
+  .topbar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 0 -16px 12px; padding: 10px 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
+  .stack-controls { display: flex; flex-wrap: wrap; gap: 8px; }
   h2 { font-size: 13px; margin: 18px 0 6px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
   h2.in-card { margin-top: 0; }
   a { color: var(--accent); }
@@ -54,7 +56,14 @@
 </head>
 <body>
 <main>
-  <h1>Media stack</h1>
+  <header class="topbar">
+    <h1>Media stack</h1>
+    <div class="stack-controls" role="group" aria-label="Stack controls">
+      <button class="act" id="up">Start</button>
+      <button class="act quiet" id="stop">Stop</button>
+      <button class="act quiet" id="down">Stop and remove</button>
+    </div>
+  </header>
   <div id="error" class="card bad" role="alert"></div>
   <nav role="tablist">
     <button role="tab" data-tab="status" aria-selected="true">Status</button>
@@ -109,14 +118,6 @@
       <div class="row"><button class="act" id="preview-sync">Preview sync</button><span class="muted">Stops qBittorrent, Radarr, Sonarr and Jellyfin while it runs, then restarts the stack.</span></div>
     </div>
 
-    <div class="card">
-      <h2 class="in-card">Stack</h2>
-      <div class="row">
-        <button class="act" id="up">Start (up)</button>
-        <button class="act quiet" id="stop">Stop</button>
-        <button class="act quiet" id="down">Stop and remove containers</button>
-      </div>
-    </div>
   </section>
 
   <section id="panel" class="card" hidden>

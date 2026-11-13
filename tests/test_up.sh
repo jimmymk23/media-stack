@@ -95,3 +95,47 @@ test_up_adds_recommendarr_profile_only_when_enabled() {
   out=$(cmd_up --dry-run)
   assert_not_contains "$out" "recommendarr"
 }
+
+fake_docker_daemon() { # daemon answers `info` only once $TMP/docker_up exists; the fake opener creates it
+  cat > "$TMP/bin/docker" <<'EOS'
+#!/usr/bin/env bash
+echo "$*" >> "$TMP/docker.log"
+if [ "$1" = info ]; then [ -f "$TMP/docker_up" ]; exit; fi
+exit 0
+EOS
+  printf '#!/usr/bin/env bash\necho "$*" >> "$TMP/open.log"\n%s\n' "${1:-touch \"$TMP/docker_up\"}" > "$TMP/bin/open"
+  chmod +x "$TMP/bin/open"
+  export MEDIACTL_OPEN="$TMP/bin/open" MEDIACTL_DOCKER_POLL_SECS=0
+}
+
+test_up_starts_docker_desktop_when_the_daemon_is_down() {
+  fake_docker_daemon
+  out=$(cmd_up 2>&1) || fail "up should succeed once docker starts: $out"
+  assert_contains "$out" "Docker is not running; starting Docker Desktop"
+  assert_contains "$out" "Docker is ready."
+  assert_contains "$(cat "$TMP/open.log")" "-g -a Docker"
+  assert_contains "$(cat "$TMP/docker.log")" "up -d"
+  unset MEDIACTL_OPEN MEDIACTL_DOCKER_POLL_SECS
+}
+
+test_up_does_not_launch_docker_when_it_is_already_running() {
+  fake_docker_daemon; touch "$TMP/docker_up"
+  cmd_up >/dev/null 2>&1 || fail "up should run"
+  [ ! -f "$TMP/open.log" ] || fail "must not open Docker Desktop when the daemon answers"
+  unset MEDIACTL_OPEN MEDIACTL_DOCKER_POLL_SECS
+}
+
+test_up_gives_up_if_docker_never_becomes_ready() {
+  fake_docker_daemon true
+  if out=$( (MEDIACTL_DOCKER_TIMEOUT=0 cmd_up) 2>&1 ); then fail "should fail"; fi
+  assert_contains "$out" "Docker did not become ready within 0s"
+  if grep -q "up -d" "$TMP/docker.log"; then fail "must not run compose up"; fi
+  unset MEDIACTL_OPEN MEDIACTL_DOCKER_POLL_SECS
+}
+
+test_up_dry_run_does_not_start_docker() {
+  fake_docker_daemon
+  cmd_up --dry-run >/dev/null 2>&1 || fail "dry run should work with docker down"
+  [ ! -f "$TMP/open.log" ] || fail "dry run must not launch Docker"
+  unset MEDIACTL_OPEN MEDIACTL_DOCKER_POLL_SECS
+}
