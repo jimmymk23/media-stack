@@ -172,7 +172,7 @@ services:
     restart: unless-stopped
 
   recommendarr:
-    profiles: ["recommendarr"]
+    profiles: ["vpn", "no-vpn"]
     container_name: recommendarr
     image: tannermiddleton/recommendarr:v1.4.4
     networks:
@@ -324,6 +324,32 @@ services:
       - ${DATA_ROOT:-/Volumes/MediaServer/data}/torrents:/data/torrents
     restart: unless-stopped
 
+  # ClamAV: scheduled, REPORT-ONLY malware scan of new files in /data/torrents (never deletes or moves
+  # anything). Uses a one-shot clamscan per run, so the ~1.5 GB of signatures are in RAM only while it runs.
+  # Results show on the web page's Status tab and in `./mediactl status`. See clamav/scan.sh.
+  clamav:
+    profiles: ["vpn", "no-vpn"]
+    container_name: clamav
+    # The -debian tags are multi-arch (amd64 + arm64); the plain 1.4.7 tag is amd64 only and fails on Apple silicon.
+    image: clamav/clamav:1.4.7-debian
+    user: clamav
+    entrypoint: ["/bin/sh", "/scan/scan.sh"]
+    networks:
+      - mynetwork
+    environment:
+      - CLAMAV_SCAN_INTERVAL_HOURS=${CLAMAV_SCAN_INTERVAL_HOURS:-24}
+    volumes:
+      - ./clamav/scan.sh:/scan/scan.sh:ro
+      - ${DATA_ROOT:-/Volumes/MediaServer/data}/torrents:/data/torrents:ro
+      - clamav-db:/var/lib/clamav
+      - clamav-state:/var/log/clamav
+    mem_limit: 3g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
   # Maintainerr: rule-based cleanup of unwatched/old media (replaces cleanmyarr).
   # Configure at http://localhost:6246 (Settings: Jellyfin, Radarr, Sonarr, Seerr).
   maintainerr:
@@ -377,6 +403,8 @@ volumes:
   bazarr-config:
   maintainerr-data:
   homarr-appdata:
+  clamav-db:
+  clamav-state:
 
 networks:
   mynetwork:

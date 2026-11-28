@@ -131,11 +131,7 @@ cmd_up() {
     cmd+=("ARCHIVE_ROOT=$ARCHIVE_ROOT")
     note=", archive: $ARCHIVE_ROOT"
   fi
-  local profiles=(--profile vpn)
-  case "$(env_get ENABLE_RECOMMENDARR "")" in
-    1|true|TRUE|True|yes|YES) profiles+=(--profile recommendarr); note="$note, recommendarr: on" ;;
-  esac
-  cmd+=("$DOCKER" compose "${profiles[@]}" "${files[@]}" up -d)
+  cmd+=("$DOCKER" compose --profile vpn "${files[@]}" up -d)
   echo "Mode: $MODE (data root: $ACTIVE_ROOT$note)"
   if [ "$dry" -eq 1 ]; then
     printf '%q ' "${cmd[@]}"; echo
@@ -156,8 +152,7 @@ cmd_stop() {
     case "$arg" in --down) action=down ;; *) die "unknown option: $arg" ;; esac
   done
   acquire_lock
-  # Include the recommendarr profile so it is stopped too if it was started.
-  (cd "$MEDIACTL_DIR" && "$DOCKER" compose --profile vpn --profile recommendarr "$action")
+  (cd "$MEDIACTL_DIR" && "$DOCKER" compose --profile vpn "$action")
 }
 
 # ------------------------------------------------------------ app APIs
@@ -240,10 +235,26 @@ archived_offline_count() {
   echo $((n + ${c:-0}))
 }
 
+# clamav_json: last ClamAV scan result from the clamav container ({finished,scanned,infected,error,detections}),
+# or null when the container is not running or no scan has finished yet. Read-only; see clamav/scan.sh.
+clamav_json() {
+  local rep det
+  rep=$("$DOCKER" exec clamav cat /var/log/clamav/last-scan.txt 2>/dev/null) || rep=""
+  if [ -z "$rep" ]; then echo null; return; fi
+  det=$("$DOCKER" exec clamav tail -n 20 /var/log/clamav/detections.log 2>/dev/null) || det=""
+  jq -n -c --arg rep "$rep" --arg det "$det" '
+    ($rep | split("\n") | map(select(contains("=")) | {key: (split("=")[0]), value: (split("=")[1:] | join("="))}) | from_entries) as $r
+    | {finished: $r.finished,
+       scanned: (try ($r.scanned | tonumber) catch 0),
+       infected: (try ($r.infected | tonumber) catch 0),
+       error: (if ($r.error // "") == "" then null else $r.error end),
+       detections: ($det | split("\n") | map(select(length > 0) | split("\t") | {time: .[0], signature: .[1], path: (.[2:] | join("\t"))}))}'
+}
+
 # containers_json: [{service,state,health}] for every container in the stack.
 containers_json() {
   local rows
-  rows=$(cd "$MEDIACTL_DIR" && "$DOCKER" compose --profile vpn --profile recommendarr ps -a \
+  rows=$(cd "$MEDIACTL_DIR" && "$DOCKER" compose --profile vpn ps -a \
     --format '{{.Service}}|{{.State}}|{{.Health}}' 2>/dev/null) || rows=""
   printf '%s\n' "$rows" \
     | jq -R -s -c 'split("\n") | map(select(length > 0) | split("|") | {service: .[0], state: .[1], health: (.[2] // "")})'
@@ -263,10 +274,10 @@ $(drive_json Archive "$ARCHIVE_ROOT")"; fi
   if [ -n "$ARCHIVE_ROOT" ] && ! is_mounted "$ARCHIVE_ROOT"; then offline=$(archived_offline_count); fi
   jq -n -c --arg running "$running" --argjson pm "$pm" --argjson ps "$ps" --argjson offline "$offline" \
     --argjson archive_configured "$([ -n "$ARCHIVE_ROOT" ] && echo true || echo false)" \
-    --argjson containers "$(containers_json)" --argjson drives "$(printf '%s\n' "$drives" | jq -s -c '.')" \
+    --argjson containers "$(containers_json)" --argjson clamav "$(clamav_json)" --argjson drives "$(printf '%s\n' "$drives" | jq -s -c '.')" \
     '{running_data_root: (if $running == "" then null else $running end), drives: $drives,
       pending_sync: {movies: $pm, tv: $ps}, archived_offline: $offline,
-      archive_configured: $archive_configured, containers: $containers}'
+      archive_configured: $archive_configured, containers: $containers, clamav: $clamav}'
 }
 
 cmd_status() {
@@ -294,6 +305,12 @@ cmd_status() {
     c=$(arr_api sonarr GET /series 2>/dev/null | jq '[.[] | select(.path | startswith("/data/archive/"))] | length' 2>/dev/null) || c=0
     n=$((n + ${c:-0}))
     if [ "$n" -gt 0 ]; then echo "Archived titles offline: $n (plug in the archive drive and run: mediactl up)"; fi
+  fi
+  local av; av=$(clamav_json)
+  if [ "$av" != null ]; then
+    printf '%s' "$av" | jq -r '"Malware scan: last \(.finished), \(.scanned) file(s), \(.infected) detection(s)"
+      + (if .error then " (scan error: \(.error))" else "" end)
+      + (if .infected > 0 or (.detections | length) > 0 then " -> see detections: ./mediactl status --json" else "" end)'
   fi
 }
 
@@ -323,7 +340,7 @@ refresh_ips() {
 
 dash_containers() {
   local rows svc state health line
-  rows=$(cd "$MEDIACTL_DIR" && "$DOCKER" compose --profile vpn --profile recommendarr ps -a \
+  rows=$(cd "$MEDIACTL_DIR" && "$DOCKER" compose --profile vpn ps -a \
     --format '{{.Service}}|{{.State}}|{{.Health}}' 2>/dev/null) || rows=""
   if [ -z "$rows" ]; then echo "  (no containers; run: mediactl up)"; return 0; fi
   while IFS='|' read -r svc state health; do

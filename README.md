@@ -101,7 +101,7 @@ There are three ways to deploy this stack:
 2. **Without a VPN**
 3. **With Recommendarr** (An optional tool for AI-generated movie and show recommendations)
 
-> **NOTE:** Every service is assigned to a profile (`vpn`, `no-vpn` or `recommendarr`).
+> **NOTE:** Every service is assigned to a profile (`vpn` or `no-vpn`).
 > Running the `docker compose` command without a profile **will not deploy anything**.
 > This prevents accidental or unintentional deployment of media-stack without VPN.
 
@@ -283,7 +283,7 @@ docker compose --profile no-vpn up -d
 # docker compose -f docker-compose-nginx.yml up -d
 ```
 
-## Deploy the Stack with Recommendarr (Optional)
+## Recommendarr
 
 **Recommendarr** is a web application that uses AI to generate personalized TV show and movie recommendations based on your:
 
@@ -292,17 +292,17 @@ docker compose --profile no-vpn up -d
 - **Jellyfin** watchlist and library
 - **Trakt** watchlist (Optional)
 
-### Deploying with Recommendarr
+### Deploying
 
-Run the following command based on your setup:
+It is part of the default profiles, so the normal start command includes it:
 
 ```bash
-COMPOSE_PROFILES=vpn,recommendarr docker compose up -d  # With VPN
+COMPOSE_PROFILES=vpn docker compose up -d  # With VPN
 
-# COMPOSE_PROFILES=no-vpn,recommendarr docker compose up -d  # Without VPN
+# COMPOSE_PROFILES=no-vpn docker compose up -d  # Without VPN
 ```
 
-With `mediactl`, set `ENABLE_RECOMMENDARR=true` in `.env` and `./mediactl up` (or the web page's Start button) starts it in the right storage mode. The variable can also be set for one run: `ENABLE_RECOMMENDARR=true ./mediactl up`.
+Recommendarr starts with the rest of the stack (`./mediactl up` or the web page's Start button). It does nothing useful until you configure it (see "Configure Recommendarr").
 
 ## Setup order
 
@@ -484,6 +484,16 @@ Install in Jellyfin at http://localhost:8096 --> Dashboard --> Plugins. Restart 
 4. Never forward these ports on your router.
 
 The `mediactl web` page stays on `127.0.0.1` on purpose: it can move and delete media and has no login. Homarr's tiles and the web page's container links use `localhost`, so they only work on the Mac itself; on other devices use the addresses above.
+
+## Malware scan (ClamAV)
+
+A `clamav` container scans **new files in `/data/torrents`** once a day (the first scan, a few minutes after start, covers the last 7 days). It is **report-only**: it never deletes or moves anything, because Radarr/Sonarr hardlink imports (removing the torrent copy would not remove the library copy) and a false positive must not eat media you want.
+
+- Results are on the web page's Status tab ("Malware scan") and in `./mediactl status`; the last 20 detections are in `./mediactl status --json`.
+- If something is detected: delete the torrent in qBittorrent and the title in Radarr/Sonarr, or look it up for a false positive.
+- It needs about 1.5 GB of RAM while a scan runs (the container is capped at 3 GB), and the first run downloads the signatures. Make sure Docker Desktop has enough memory.
+- Optional `.env` setting: `CLAMAV_SCAN_INTERVAL_HOURS` (default 24).
+- Limits: ClamAV catches known malware (executables, scripts, archives). It does not find exploits aimed at video parsers, so keep Jellyfin's image current.
 
 ## Configure Recommendarr
 

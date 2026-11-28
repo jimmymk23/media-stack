@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-A Docker Compose definition of a self-hosted media stack (gluetun VPN, qBittorrent, Prowlarr, Radarr, Sonarr, Seerr, Jellyfin, plus add-ons FlareSolverr, Recyclarr, Bazarr, Unpackerr, Maintainerr, Homarr, and optional Recommendarr). The deliverable is `docker-compose.yml` plus optional reverse-proxy files (`docker-compose-nginx.yml` + `nginx.conf`, or `docker-compose-traefik.yml`).
+A Docker Compose definition of a self-hosted media stack (gluetun VPN, qBittorrent, Prowlarr, Radarr, Sonarr, Seerr, Jellyfin, plus add-ons FlareSolverr, Recyclarr, Bazarr, Unpackerr, Maintainerr, Homarr, Recommendarr and a ClamAV scanner). The deliverable is `docker-compose.yml` plus optional reverse-proxy files (`docker-compose-nginx.yml` + `nginx.conf`, or `docker-compose-traefik.yml`).
 
 This is a personal fork of `navilg/media-stack`, running on macOS (Docker Desktop) with the VPN **enabled** and media stored on an external SSD. The fork's local changes (VPN on, `DATA_ROOT` bind mounts, `UMASK`, gluetun WireGuard/port-forwarding options) diverge from upstream, so the README's setup steps are partly stale — see "README drift" below.
 
@@ -19,7 +19,6 @@ docker compose --profile vpn config
 
 # Start / apply compose or .env changes (recreates only changed containers)
 docker compose --profile vpn up -d
-COMPOSE_PROFILES=vpn,recommendarr docker compose up -d   # with Recommendarr
 # In internal/archive mode use ./mediactl up instead: plain `docker compose up -d` recreates
 # containers on the .env DATA_ROOT and drops the archive mount.
 
@@ -43,7 +42,7 @@ docker logs vpn
 docker exec qbittorrent curl -s https://ipinfo.io/ip    # must NOT be the host's public IP
 ```
 
-Running `docker compose` **without a profile deploys nothing** — every service is gated by `vpn`, `no-vpn`, or `recommendarr`. This is deliberate upstream, to prevent accidentally running without a VPN.
+Running `docker compose` **without a profile deploys nothing** — every service is gated by `vpn` or `no-vpn`. This is deliberate upstream, to prevent accidentally running without a VPN.
 
 ## Architecture
 
@@ -55,6 +54,8 @@ Running `docker compose` **without a profile deploys nothing** — every service
 - Prowlarr *cannot* resolve other container names, so Radarr and Sonarr get static IPs on `mynetwork` (`RADARR_STATIC_CONTAINER_IP`, `SONARR_STATIC_CONTAINER_IP`) and Prowlarr's app config points at those IPs. Pick IPs high in the subnet (e.g. `.100`, `.101`): Docker hands out low addresses dynamically to other containers first, and a clash leaves the container stuck in "Created" with `Address already in use`.
 - Containers not behind the VPN (Radarr, Sonarr, Seerr, Jellyfin) talk to each other by service name on `mynetwork`.
 - Host port exposure: only Jellyfin (8096), Seerr (5055) and Homarr (7575) are published on all interfaces (LAN/Tailscale reachable). The admin UIs (Radarr, Sonarr, Prowlarr, qBittorrent, Bazarr, Maintainerr, Recommendarr) are published as `127.0.0.1:PORT:PORT`. Keep that prefix, including on the commented no-VPN variants; the port-guard test accepts both forms.
+
+**ClamAV (`clamav/scan.sh`).** In the `vpn`/`no-vpn` profiles. A POSIX-sh loop (entrypoint overridden) runs a one-shot `clamscan` daily over files in `/data/torrents` newer than a marker file (first run: last 7 days), with `/data/torrents` mounted read-only, as the `clamav` user, `cap_drop: ALL`, 3 GB cap. It is deliberately report-only: it never deletes or moves anything (hardlinks mean removing the torrent copy would not remove the library copy, and a false positive must not eat media). Results live in the `clamav-state` volume (`last-scan.txt`, `detections.log`); `mediactl status [--json]` reads them with `docker exec` and the web Status tab renders them. A failed scan keeps the marker so the same files are retried.
 
 **Add-on services.** Recyclarr, Bazarr, Unpackerr and Maintainerr are in the `vpn`/`no-vpn` profiles (so `mediactl up` starts them) and sit on `mynetwork`, reaching Radarr/Sonarr by service name. Recyclarr and Unpackerr read `RADARR_API_KEY`/`SONARR_API_KEY` from `.env` (the same keys `mediactl` uses). FlareSolverr is `vpn`-profile only and uses `network_mode: service:vpn` like Prowlarr, so Prowlarr reaches it at `http://localhost:8191/`. Bazarr mounts only `media` (plus `/data/archive` via `docker-compose.archive.yml`); Unpackerr mounts only `torrents`. Paths must stay identical to Radarr/Sonarr's (`/data/media/...`, `/data/torrents/...`) or imports and subtitle lookups break. Maintainerr replaces the old commented-out cleanmyarr block. Homarr (dashboard, port 7575) is in the same profiles on `mynetwork`; it needs `HOMARR_SECRET_ENCRYPTION_KEY` in `.env` (compose refuses to start without it) and deliberately does not mount the Docker socket. In Homarr, integrations use container-name URLs (`radarr:7878`, `vpn:5080` for qBittorrent, `vpn:9696` for Prowlarr) and must be linked to an app tile whose href is `http://localhost:PORT`, otherwise widget links point at container names the browser cannot resolve. App-side setup is in the README ("Configure the add-ons"). Recyclarr's config is `recyclarr/media-stack.yml` in this repo, bind-mounted read-only at `/config/configs/media-stack.yml` (with `RECYCLARR_CREATE_CONFIG=false` so the broken starter template is not recreated). Recyclarr only creates profiles; moving titles onto them is done in Radarr/Sonarr/Seerr, and a profile that does not allow a file's quality (Remux/Bluray vs WEB-1080p) can trigger replacements.
 
@@ -74,7 +75,7 @@ Running `docker compose` **without a profile deploys nothing** — every service
 
 ## Configuration
 
-All site-specific values come from `.env`. It is gitignored and holds VPN credentials, so never commit it or echo its secrets. The variables referenced by compose are `DATA_ROOT`, `VPN_SERVICE_PROVIDER`, `VPN_TYPE` (`openvpn` | `wireguard`), `OPENVPN_USER`/`OPENVPN_PASSWORD`, `WIREGUARD_PRIVATE_KEY`/`WIREGUARD_ADDRESSES`, `VPN_PORT_FORWARDING`, `SERVER_COUNTRIES`/`SERVER_CITIES`, and the two static IPs. `mediactl` additionally reads `INTERNAL_DATA_ROOT`, `ARCHIVE_ROOT` (empty disables archive), `RADARR_API_KEY`, `SONARR_API_KEY`, optional `JELLYFIN_API_KEY`/`JELLYFIN_MOVIES_LIBRARY`/`JELLYFIN_TV_LIBRARY`, optional `QBIT_USER`/`QBIT_PASSWORD` (only for `--remove-torrents`); `ENABLE_RECOMMENDARR` (optional; `true` makes `up` add the `recommendarr` profile, and being in `.env` it also applies to the web page's Start button, whose launchd process has no shell env); `HOMARR_SECRET_ENCRYPTION_KEY` (compose, for Homarr); `.env.example` lists them with placeholders. `MEDIACTL_RSYNC`, `MEDIACTL_DOCKER_TIMEOUT` (seconds `up` waits for Docker Desktop to start, default 180), `MEDIACTL_MOVE_TIMEOUT`, `MEDIACTL_POLL_SECS`, `MEDIACTL_WEB_PORT` and `MEDIACTL_WEB_FRAME_ORIGINS` are shell-environment overrides read from the process environment only, not `.env` settings; set them by prefixing the command. The traefik file additionally uses `DOMAIN`, `LE_EMAIL`, `HASHED_ADMIN_USER_PASS`.
+All site-specific values come from `.env`. It is gitignored and holds VPN credentials, so never commit it or echo its secrets. The variables referenced by compose are `DATA_ROOT`, `VPN_SERVICE_PROVIDER`, `VPN_TYPE` (`openvpn` | `wireguard`), `OPENVPN_USER`/`OPENVPN_PASSWORD`, `WIREGUARD_PRIVATE_KEY`/`WIREGUARD_ADDRESSES`, `VPN_PORT_FORWARDING`, `SERVER_COUNTRIES`/`SERVER_CITIES`, and the two static IPs. `mediactl` additionally reads `INTERNAL_DATA_ROOT`, `ARCHIVE_ROOT` (empty disables archive), `RADARR_API_KEY`, `SONARR_API_KEY`, optional `JELLYFIN_API_KEY`/`JELLYFIN_MOVIES_LIBRARY`/`JELLYFIN_TV_LIBRARY`, optional `QBIT_USER`/`QBIT_PASSWORD` (only for `--remove-torrents`); optional `CLAMAV_SCAN_INTERVAL_HOURS` (compose, default 24); `HOMARR_SECRET_ENCRYPTION_KEY` (compose, for Homarr); `.env.example` lists them with placeholders. `MEDIACTL_RSYNC`, `MEDIACTL_DOCKER_TIMEOUT` (seconds `up` waits for Docker Desktop to start, default 180), `MEDIACTL_MOVE_TIMEOUT`, `MEDIACTL_POLL_SECS`, `MEDIACTL_WEB_PORT` and `MEDIACTL_WEB_FRAME_ORIGINS` are shell-environment overrides read from the process environment only, not `.env` settings; set them by prefixing the command. The traefik file additionally uses `DOMAIN`, `LE_EMAIL`, `HASHED_ADMIN_USER_PASS`.
 
 Image tags are pinned to specific versions; upstream bumps them in dedicated `chore: bump <image> to vX` commits.
 

@@ -14,7 +14,7 @@ import server
 FAKE = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
 case "$1 $2" in
-  "status --json") echo '{"running_data_root":null,"drives":[],"containers":[{"service":"radarr","state":"running","health":""},{"service":"vpn","state":"running","health":"healthy"}]}' ;;
+  "status --json") echo '{"running_data_root":null,"drives":[],"containers":[{"service":"radarr","state":"running","health":""},{"service":"vpn","state":"running","health":"healthy"}],"clamav":{"finished":"2026-11-20T01:00:00Z","scanned":5,"infected":1,"error":null,"detections":[{"time":"2026-11-20T01:00:00Z","signature":"Win.Test.EICAR_HDB-1","path":"/data/torrents/movies/evil.mkv"}]}}' ;;
   "library ") echo '{"running_data_root":null,"arr_error":null,"titles":[{"app":"radarr","id":1,"title":"Heat","year":1995,"path":"/data/media/movies/Heat (1995)","size_bytes":5,"location":"library"}],"internal_pending":[]}' ;;
   "find archive") echo '[{"app":"radarr","id":1,"title":"Heat","year":1995,"path":"/data/media/movies/Heat (1995)"}]' ;;
   "find restore") echo '[]' ;;
@@ -153,6 +153,7 @@ class FlowTests(Base):
         status, data = self.req("GET", "/api/status")
         self.assertEqual(status, 200)
         self.assertEqual([(c["service"], c["ui_port"]) for c in data["containers"]], [("radarr", 7878), ("vpn", None)])
+        self.assertEqual(data["clamav"]["detections"][0]["signature"], "Win.Test.EICAR_HDB-1")
         status, data = self.req("GET", "/api/library")
         self.assertEqual((status, data["titles"][0]["title"]), (200, "Heat"))
         status, data = self.req("GET", "/api/find?op=archive&q=Heat")

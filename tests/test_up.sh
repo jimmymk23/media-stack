@@ -74,26 +74,14 @@ test_archive_override_is_valid_yaml_with_expected_mounts() {
 
 test_stop_calls_compose_stop_with_all_profiles() {
   cmd_stop >/dev/null
-  assert_contains "$(cat "$TMP/docker.log")" "compose --profile vpn --profile recommendarr stop"
+  assert_contains "$(cat "$TMP/docker.log")" "compose --profile vpn stop"
 }
 
 test_stop_down_flag_and_unknown_option() {
   cmd_stop --down >/dev/null
-  assert_contains "$(cat "$TMP/docker.log")" "compose --profile vpn --profile recommendarr down"
+  assert_contains "$(cat "$TMP/docker.log")" "compose --profile vpn down"
   if out=$( (cmd_stop --bogus) 2>&1 ); then fail "unknown flag"; fi
   assert_contains "$out" "unknown option: --bogus"
-}
-
-test_up_adds_recommendarr_profile_only_when_enabled() {
-  out=$(cmd_up --dry-run)
-  assert_not_contains "$out" "recommendarr"
-  printf 'ENABLE_RECOMMENDARR=true\n' >> "$TMP/.env"
-  out=$(cmd_up --dry-run)
-  assert_contains "$out" "--profile recommendarr"
-  assert_contains "$out" "recommendarr: on"
-  grep -v ENABLE_RECOMMENDARR "$TMP/.env" > "$TMP/.env.new"; mv "$TMP/.env.new" "$TMP/.env"
-  out=$(cmd_up --dry-run)
-  assert_not_contains "$out" "recommendarr"
 }
 
 fake_docker_daemon() { # daemon answers `info` only once $TMP/docker_up exists; the fake opener creates it
@@ -138,4 +126,10 @@ test_up_dry_run_does_not_start_docker() {
   cmd_up --dry-run >/dev/null 2>&1 || fail "dry run should work with docker down"
   [ ! -f "$TMP/open.log" ] || fail "dry run must not launch Docker"
   unset MEDIACTL_OPEN MEDIACTL_DOCKER_POLL_SECS
+}
+
+test_recommendarr_and_clamav_are_in_the_default_profiles() {
+  cfg=$(cd "$ROOT" && DATA_ROOT=/x docker compose --profile vpn config --services 2>/dev/null) || return 0
+  assert_contains "$cfg" "recommendarr"
+  assert_contains "$cfg" "clamav"
 }

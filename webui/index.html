@@ -75,6 +75,8 @@
     <h2>Drives</h2><div class="card"><table id="drives"></table></div>
     <div id="notes"></div>
     <h2>Containers</h2><div class="card"><table id="containers"></table></div>
+    <h2>Malware scan</h2>
+    <div class="card" id="scan"></div>
   </section>
 
   <section id="tab-storage" hidden>
@@ -175,6 +177,26 @@ function containerCell(c) {
   } else td.textContent = c.service;
   return td;
 }
+// ClamAV result card. Report only: nothing is deleted; the detections are for you to deal with.
+function renderScan(s) {
+  const box = $('scan'); box.replaceChildren();
+  const running = s.containers.some((c) => c.service === 'clamav' && c.state === 'running');
+  const a = s.clamav;
+  if (!a) {
+    box.append(el('div', running ? 'No scan has finished yet. The first one runs a few minutes after the stack starts and downloads the signatures.' : 'The scanner is not running (start the stack).', 'muted'));
+    return;
+  }
+  const bad = a.infected > 0 || a.detections.length > 0;
+  box.append(el('div', 'Last scan ' + a.finished + ': ' + a.scanned + ' new file(s), ' + a.infected + ' detection(s)', a.error ? 'warn' : (a.infected > 0 ? 'bad' : 'ok')));
+  if (a.error) box.append(el('div', 'Scan error (will retry next run): ' + a.error, 'warn'));
+  if (bad) {
+    box.append(el('p', 'Detected files are left where they are. Delete the torrent in qBittorrent and the title in Radarr/Sonarr, or check for a false positive.', 'muted'));
+    const t = el('table');
+    fillTable(t, ['When', 'Signature', 'File'], a.detections.slice().reverse().map((d) => [el('td', d.time), el('td', d.signature, 'bad'), el('td', d.path, 'path')]));
+    box.append(el('div', null, 'scroll')); box.lastChild.append(t);
+  }
+}
+
 async function loadStatus() {
   try {
     const s = await api('GET', '/api/status'); showError(null);
@@ -194,6 +216,7 @@ async function loadStatus() {
       const good = c.state === 'running' && (c.health === '' || c.health === 'healthy');
       return [containerCell(c), el('td', c.state + (c.health ? ' (' + c.health + ')' : ''), good ? 'ok' : 'bad')];
     }));
+    renderScan(s);
     if (s.containers.length === 0) { const r = el('tr'); r.append(el('td', 'no containers: start the stack', 'muted')); $('containers').append(r); }
   } catch (e) { showError(e); }
 }
