@@ -34,6 +34,7 @@ OPS = ("archive", "restore")
 SERVICE_UI_PORTS = {
     "radarr": 7878, "sonarr": 8989, "prowlarr": 9696, "qbittorrent": 5080, "seerr": 5055,
     "jellyfin": 8096, "bazarr": 6767, "maintainerr": 6246, "homarr": 7575, "recommendarr": 3000,
+    "dispatcharr": 9191,
 }
 
 

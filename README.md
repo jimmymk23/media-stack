@@ -429,11 +429,31 @@ Unpackerr is configured entirely from `docker-compose.yml`: it watches `/data/to
 
 Deleting a title through Radarr/Sonarr removes the media copy, but a seeding torrent keeps its own hardlink to the data, so disk space is freed only when the torrent is removed from qBittorrent too.
 
+### Live TV (Dispatcharr)
+
+Dispatcharr sits between your IPTV provider and Jellyfin/TiviMate. It runs behind the VPN, so the provider sees the VPN's address and live TV stops (rather than leaking) if the tunnel drops. If the provider refuses VPN addresses, try another `SERVER_COUNTRIES` first.
+
+1. Open Dispatcharr at http://localhost:9191 and create the admin account (first visit only).
+2. **M3U & EPG Manager** --> add an M3U account of type **Xtream Codes** with the provider's server URL, username and password. Set its max streams to the provider's connection limit. Add the provider's XMLTV URL as an EPG source if it has a separate one.
+3. **Channels** --> create channels from the streams you actually watch (pick groups, rename, order, merge duplicates as failover streams), and match each to its EPG entry.
+4. Stream profile: keep the default proxy profile (no re-encoding). Docker Desktop on Apple silicon has no hardware transcoding, so avoid profiles that transcode.
+5. Copy the M3U and EPG links from Dispatcharr's Channels page. Settings --> Network Access limits which addresses may fetch them; keep it to private ranges (Jellyfin calls from `172.20.0.0/16`, TiviMate from your LAN or Tailscale `100.64.0.0/10`).
+6. Users --> set an **XC password** on your user to enable Xtream Codes login for TiviMate.
+
+**Jellyfin** (Dashboard --> Live TV):
+
+1. Tuner Devices --> + --> **M3U Tuner**, File or URL: Dispatcharr's M3U link with the host changed to `vpn`, e.g. `http://vpn:9191/...`. Simultaneous stream limit: the provider's limit.
+2. TV Guide Data Providers --> + --> **XMLTV**, URL: Dispatcharr's EPG link with the host changed to `vpn`. Then Map Channels if any are unmatched.
+3. Live TV --> Recording path: `/data/media/livetv`, so DVR recordings land on the SSD next to the library (outside the Radarr/Sonarr roots, so `mediactl` archive/restore leave them alone).
+4. Use `vpn`, not `dispatcharr` or `localhost`: Dispatcharr lives in the VPN container's network. Without the VPN use `http://dispatcharr:9191`.
+
+**TiviMate** (or any IPTV player): add a playlist of type **Xtream Codes** with server `http://<mac-address>:9191` and your Dispatcharr username with its XC password, or an M3U playlist with the M3U and EPG links above using the Mac's LAN or Tailscale address. Every viewer, in Jellyfin or TiviMate, uses one of the provider's connections unless they watch the same channel.
+
 ### Web interface
 
 `./mediactl web` serves a small page at http://127.0.0.1:7600 (this Mac only) for the things above.
 
-- **Status:** drives and free space, pending sync, and the containers. Running containers that have a web UI (Radarr, Sonarr, Prowlarr, qBittorrent, Seerr, Jellyfin, Bazarr, Maintainerr, Homarr, Recommendarr) are links to it.
+- **Status:** drives and free space, pending sync, and the containers. Running containers that have a web UI (Radarr, Sonarr, Prowlarr, qBittorrent, Seerr, Jellyfin, Bazarr, Maintainerr, Homarr, Recommendarr, Dispatcharr) are links to it.
 - **Storage:** the whole library (everything Radarr and Sonarr know about) with size and location. Filter, sort by size, tick titles, then **Archive selected** or **Restore selected**. Below it, the titles waiting on the internal drive with **Preview sync**, and Start/Stop. Sync stays all-or-nothing on purpose: the stack only sees one drive at a time, so a partial sync would leave the rest looking missing in Radarr/Sonarr.
 
 Every move is two steps: **Preview** shows exactly what `mediactl` would do (it runs the `--dry-run` form), and **Confirm** runs it only if the plan has not changed since the preview.
@@ -448,7 +468,7 @@ It runs on the Mac, not in a container, because `mediactl` needs the Mac's drive
 ### Homarr (dashboard)
 
 1. Open Homarr at http://localhost:7575 and create the admin account.
-2. Add apps/integrations using container names: Radarr `http://radarr:7878`, Sonarr `http://sonarr:8989`, Jellyfin `http://jellyfin:8096`, Seerr `http://seerr:5055`, Bazarr `http://bazarr:6767`, Maintainerr `http://maintainerr:6246`. qBittorrent and Prowlarr sit behind the VPN container, so use `http://vpn:5080` and `http://vpn:9696`.
+2. Add apps/integrations using container names: Radarr `http://radarr:7878`, Sonarr `http://sonarr:8989`, Jellyfin `http://jellyfin:8096`, Seerr `http://seerr:5055`, Bazarr `http://bazarr:6767`, Maintainerr `http://maintainerr:6246`. qBittorrent, Prowlarr and Dispatcharr sit behind the VPN container, so use `http://vpn:5080`, `http://vpn:9696` and `http://vpn:9191`.
 3. Set each app's *external* link to its `http://localhost:PORT` address so the tiles open in your browser.
 4. `HOMARR_SECRET_ENCRYPTION_KEY` in `.env` encrypts the API keys Homarr stores. Keep it: if it changes, saved integrations must be re-entered. The Docker socket is intentionally not mounted.
 
@@ -474,7 +494,7 @@ Install in Jellyfin at http://localhost:8096 --> Dashboard --> Plugins. Restart 
 
 ## Access from other devices
 
-**Same network.** Jellyfin (8096), Seerr (5055) and Homarr (7575) are published on all interfaces, so any device on your Wi-Fi can open them at the Mac's address, e.g. `http://192.168.68.100:8096`. Give the Mac a DHCP reservation in your router so the address stays fixed, and allow Docker's incoming connections if the macOS firewall asks. Radarr, Sonarr, Prowlarr, qBittorrent, Bazarr, Maintainerr and Recommendarr are bound to `127.0.0.1` in `docker-compose.yml` and are only reachable from the Mac itself. To open one to the LAN, remove the `127.0.0.1:` prefix and run `./mediactl up`.
+**Same network.** Jellyfin (8096), Seerr (5055), Homarr (7575) and Dispatcharr (9191, for TiviMate) are published on all interfaces, so any device on your Wi-Fi can open them at the Mac's address, e.g. `http://192.168.68.100:8096`. Give the Mac a DHCP reservation in your router so the address stays fixed, and allow Docker's incoming connections if the macOS firewall asks. Radarr, Sonarr, Prowlarr, qBittorrent, Bazarr, Maintainerr and Recommendarr are bound to `127.0.0.1` in `docker-compose.yml` and are only reachable from the Mac itself. To open one to the LAN, remove the `127.0.0.1:` prefix and run `./mediactl up`.
 
 **From anywhere (private network).** Use [Tailscale](https://tailscale.com) rather than forwarding router ports:
 
