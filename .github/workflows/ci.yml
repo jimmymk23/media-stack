@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: mediactl tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/run.sh
+
+  compose:
+    name: compose config and arm64 images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose file resolves
+        run: |
+          cp .env.example .env
+          echo HOMARR_SECRET_ENCRYPTION_KEY=ci >> .env
+          docker compose --profile vpn config -q
+      - name: Every image has an arm64 build
+        run: |
+          cp .env.example .env
+          echo HOMARR_SECRET_ENCRYPTION_KEY=ci >> .env
+          bash scripts/check-image-platforms.sh

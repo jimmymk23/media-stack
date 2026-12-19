@@ -343,6 +343,14 @@ services:
       - ${DATA_ROOT:-/Volumes/MediaServer/data}/torrents:/data/torrents:ro
       - clamav-db:/var/lib/clamav
       - clamav-state:/var/log/clamav
+    # The image's built-in healthcheck pings clamd, which this setup does not run, so it would always report
+    # "unhealthy". Healthy here = a scan report newer than the scan interval plus an hour.
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /var/log/clamav/last-scan.txt -mmin -$$(( $${CLAMAV_SCAN_INTERVAL_HOURS:-24} * 60 + 60 )) 2>/dev/null)\""]
+      interval: 1m
+      timeout: 10s
+      retries: 1
+      start_period: 15m
     mem_limit: 3g
     cap_drop:
       - ALL
