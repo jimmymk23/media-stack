@@ -64,6 +64,8 @@ services:
       - 6881:6881/udp
       # prowlarr ports
       - 127.0.0.1:9696:9696
+      # dispatcharr (live TV) port: all interfaces so TiviMate on other devices can reach it
+      - 9191:9191
     volumes:
       - gluetun-data:/gluetun
     restart: "unless-stopped"
@@ -250,6 +252,43 @@ services:
       - LOG_LEVEL=info
     restart: unless-stopped
 
+  # Dispatcharr: live TV (IPTV) manager. Imports the provider's Xtream Codes login or M3U plus
+  # XMLTV guide, and serves a cleaned M3U + XMLTV (and an Xtream Codes API) to Jellyfin and TiviMate.
+  # Behind the VPN like qBittorrent, so provider traffic leaves through gluetun and stops if the
+  # tunnel drops. Jellyfin reaches it at http://vpn:9191 (without the VPN: http://dispatcharr:9191).
+  # Its port is published on all interfaces (on the vpn service) so TiviMate on the LAN/Tailscale
+  # can use its output; the admin UI has its own login. See "Configure Live TV" in the README.
+  dispatcharr:
+    profiles: ["vpn", "no-vpn"]
+    container_name: dispatcharr
+    image: ghcr.io/dispatcharr/dispatcharr:0.34.1
+
+    # Uncomment below if vpn is enabled
+    depends_on:               # Uncomment this line if vpn is enabled
+      vpn:                   # Uncomment this line if vpn is enabled
+        condition: service_healthy # Uncomment this line if vpn is enabled
+
+    # Comment below lines if VPN is enabled
+    # networks:               # Comment this line if vpn is enabled
+    #   - mynetwork           # Comment this line if vpn is enabled
+
+    # Uncomment below line if vpn is enabled
+    network_mode: service:vpn
+
+    environment:
+      - TZ=UTC
+      - DISPATCHARR_ENV=aio
+      - REDIS_HOST=localhost
+      - CELERY_BROKER_URL=redis://localhost:6379/0
+      - DISPATCHARR_LOG_LEVEL=info
+    volumes:
+      - dispatcharr-data:/data
+
+    ## Comment/Disable below ports if VPN is enabled
+    # ports:
+    #   - 9191:9191
+    restart: unless-stopped
+
   # Recyclarr: syncs TRaSH Guides quality profiles and custom formats into Radarr/Sonarr.
   # First start writes a template to /config/recyclarr.yml; edit it, then run:
   #   docker exec recyclarr recyclarr sync
@@ -405,6 +444,7 @@ volumes:
   homarr-appdata:
   clamav-db:
   clamav-state:
+  dispatcharr-data:
 
 networks:
   mynetwork:

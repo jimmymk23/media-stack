@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-A Docker Compose definition of a self-hosted media stack (gluetun VPN, qBittorrent, Prowlarr, Radarr, Sonarr, Seerr, Jellyfin, plus add-ons FlareSolverr, Recyclarr, Bazarr, Unpackerr, Maintainerr, Homarr, Recommendarr and a ClamAV scanner). The deliverable is `docker-compose.yml` plus optional reverse-proxy files (`docker-compose-nginx.yml` + `nginx.conf`, or `docker-compose-traefik.yml`).
+A Docker Compose definition of a self-hosted media stack (gluetun VPN, qBittorrent, Prowlarr, Radarr, Sonarr, Seerr, Jellyfin, plus add-ons FlareSolverr, Dispatcharr (live TV), Recyclarr, Bazarr, Unpackerr, Maintainerr, Homarr, Recommendarr and a ClamAV scanner). The deliverable is `docker-compose.yml` plus optional reverse-proxy files (`docker-compose-nginx.yml` + `nginx.conf`, or `docker-compose-traefik.yml`).
 
 This is a personal fork of `navilg/media-stack`, running on macOS (Docker Desktop) with the VPN **enabled** and media stored on an external SSD. The fork's local changes (VPN on, `DATA_ROOT` bind mounts, `UMASK`, gluetun WireGuard/port-forwarding options) diverge from upstream, so the README's setup steps are partly stale — see "README drift" below.
 
@@ -50,10 +50,12 @@ Running `docker compose` **without a profile deploys nothing** — every service
 
 **Networking consequences of VPN mode** (the non-obvious part):
 - qBittorrent and Prowlarr share gluetun's network namespace; gluetun's firewall is the kill switch, so they have no internet if the tunnel drops.
-- Other containers reach them via the `vpn` hostname: qBittorrent at `vpn:5080`, Prowlarr at `vpn:9696`.
+- Other containers reach them via the `vpn` hostname: qBittorrent at `vpn:5080`, Prowlarr at `vpn:9696`, Dispatcharr at `vpn:9191`.
 - Prowlarr *cannot* resolve other container names, so Radarr and Sonarr get static IPs on `mynetwork` (`RADARR_STATIC_CONTAINER_IP`, `SONARR_STATIC_CONTAINER_IP`) and Prowlarr's app config points at those IPs. Pick IPs high in the subnet (e.g. `.100`, `.101`): Docker hands out low addresses dynamically to other containers first, and a clash leaves the container stuck in "Created" with `Address already in use`.
 - Containers not behind the VPN (Radarr, Sonarr, Seerr, Jellyfin) talk to each other by service name on `mynetwork`.
-- Host port exposure: only Jellyfin (8096), Seerr (5055) and Homarr (7575) are published on all interfaces (LAN/Tailscale reachable). The admin UIs (Radarr, Sonarr, Prowlarr, qBittorrent, Bazarr, Maintainerr, Recommendarr) are published as `127.0.0.1:PORT:PORT`. Keep that prefix, including on the commented no-VPN variants; the port-guard test accepts both forms.
+- Host port exposure: only Jellyfin (8096), Seerr (5055), Homarr (7575) and Dispatcharr (9191, so TiviMate on other devices can use its output; it has its own login) are published on all interfaces (LAN/Tailscale reachable). The admin UIs (Radarr, Sonarr, Prowlarr, qBittorrent, Bazarr, Maintainerr, Recommendarr) are published as `127.0.0.1:PORT:PORT`. Keep that prefix, including on the commented no-VPN variants; the port-guard test accepts both forms.
+
+**Live TV (Dispatcharr).** In the `vpn`/`no-vpn` profiles, behind the VPN like qBittorrent (`network_mode: service:vpn`, its port on the `vpn` service, with the same comment toggles), so IPTV provider traffic exits through gluetun. It imports the provider's Xtream Codes login (entered in its UI and kept in the `dispatcharr-data` volume, not `.env`) and serves M3U/XMLTV/Xtream output. Jellyfin uses it as an M3U tuner plus XMLTV guide from its Channels-page links with the host set to `vpn:9191`; TiviMate uses the same output via the Mac's LAN/Tailscale address. Jellyfin's DVR records to `/data/media/livetv`, outside the Radarr/Sonarr roots. Use a proxy stream profile: there is no hardware transcoding in Docker Desktop on Apple silicon.
 
 **ClamAV (`clamav/scan.sh`).** In the `vpn`/`no-vpn` profiles. A POSIX-sh loop (entrypoint overridden) runs a one-shot `clamscan` daily over files in `/data/torrents` newer than a marker file (first run: last 7 days), with `/data/torrents` mounted read-only, as the `clamav` user, `cap_drop: ALL`, 3 GB cap. It is deliberately report-only: it never deletes or moves anything (hardlinks mean removing the torrent copy would not remove the library copy, and a false positive must not eat media). Results live in the `clamav-state` volume (`last-scan.txt`, `detections.log`); `mediactl status [--json]` reads them with `docker exec` and the web Status tab renders them. A failed scan keeps the marker so the same files are retried.
 
