@@ -932,6 +932,215 @@ $h"; fi
 }
 
 # ------------------------------------------------------------- dispatcher
+# ---------------------------------------------------------------- update
+# update [--yes] [--no-backup] [SERVICE...]: after the pinned image tags in docker-compose.yml
+# were bumped (a Renovate PR, or by hand), pull the new images and recreate only the services
+# whose running image differs, one at a time. Dry run unless --yes.
+#   * pull first: a failed pull aborts before anything is touched
+#   * per service: stop, back up its named volumes (consistent copy), recreate, wait for healthy
+#   * if a service does not come up healthy: re-point the tag at the old image, restore the
+#     volumes (migrations are not reversible) and recreate it; stop without touching the rest
+#   * vpn goes first; qbittorrent/prowlarr/flaresolverr share its network, so they restart after it
+BACKUP_IMAGE="${MEDIACTL_BACKUP_IMAGE:-alpine:3}"
+
+# update_compose ARGS...: docker compose with the same files and env `up` uses (after resolve_plan).
+update_compose() {
+  local files=(-f docker-compose.yml) envs=("DATA_ROOT=$ACTIVE_ROOT")
+  if [ "$WITH_ARCHIVE" -eq 1 ]; then
+    files+=(-f docker-compose.archive.yml)
+    envs+=("ARCHIVE_ROOT=$ARCHIVE_ROOT")
+  fi
+  (cd "$MEDIACTL_DIR" && env "${envs[@]}" "$DOCKER" compose --profile vpn "${files[@]}" "$@")
+}
+
+svc_cid() { update_compose ps -q "$1" 2>/dev/null | head -n 1 || true; }
+short_id() { local s=${1#sha256:}; echo "${s:0:12}"; }
+container_image_id() { "$DOCKER" inspect -f '{{.Image}}' "$1" 2>/dev/null || true; }
+local_image_id() { "$DOCKER" image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
+health_state() { "$DOCKER" inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$1" 2>/dev/null || echo gone; }
+# service_volumes CID: names of the named volumes mounted in a container (anonymous ones skipped).
+service_volumes() {
+  "$DOCKER" inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$1" 2>/dev/null \
+    | tr ' ' '\n' | grep -Ev '^([0-9a-f]{64})?$' || true
+}
+
+# wait_service_ok SVC: 0 once the service is healthy (or, with no healthcheck, has stayed running).
+wait_service_ok() {
+  local svc=$1 timeout="${MEDIACTL_UPDATE_TIMEOUT:-300}" poll="${MEDIACTL_UPDATE_POLL_SECS:-3}"
+  local settle="${MEDIACTL_UPDATE_SETTLE_SECS:-10}" waited=0 cid st
+  while :; do
+    cid=$(svc_cid "$svc"); st=gone
+    if [ -n "$cid" ]; then st=$(health_state "$cid"); fi
+    case "$st" in
+      healthy) return 0 ;;
+      running)
+        if [ "$settle" -gt 0 ]; then sleep "$settle"; fi
+        cid=$(svc_cid "$svc")
+        if [ -n "$cid" ] && [ "$(health_state "$cid")" = running ]; then return 0; fi
+        return 1 ;;
+      unhealthy|exited|dead|gone) return 1 ;;
+    esac
+    if [ "$waited" -ge "$timeout" ]; then return 1; fi
+    sleep "$poll"; waited=$((waited + poll))
+  done
+}
+
+backup_volumes() { # backup_volumes DIR VOL...: one tarball per volume in DIR
+  local dir=$1 vol; shift
+  mkdir -p "$dir"
+  for vol in "$@"; do
+    "$DOCKER" run --rm -v "$vol:/src:ro" -v "$dir:/dst" "$BACKUP_IMAGE" tar czf "/dst/$vol.tar.gz" -C /src . || return 1
+  done
+}
+
+restore_volumes() { # restore_volumes DIR VOL...: replace each volume's contents from its tarball
+  local dir=$1 vol; shift
+  for vol in "$@"; do
+    if [ -f "$dir/$vol.tar.gz" ]; then
+      "$DOCKER" run --rm -v "$vol:/dst" -v "$dir:/src:ro" "$BACKUP_IMAGE" \
+        sh -c 'find /dst -mindepth 1 -delete && tar xzf "/src/$0" -C /dst' "$vol.tar.gz" || return 1
+    fi
+  done
+}
+
+# apply_one SVC IMAGE OLD_ID CHANGED DIR: recreate one service and wait for it. CHANGED=0 means
+# a restart only (same image, e.g. a service on the vpn network). On failure roll back and return 1.
+apply_one() {
+  local svc=$1 image=$2 old=$3 changed=$4 dir=$5 cid vols up_args=(up -d --no-deps)
+  cid=$(svc_cid "$svc")
+  vols=$(service_volumes "$cid" | tr '\n' ' ')
+  if [ "$changed" = 1 ]; then echo "==> $svc: updating $image"; else echo "==> $svc: restarting (shares the vpn network)"; up_args+=(--force-recreate); fi
+  if [ "$changed" = 1 ] && [ "$UPDATE_BACKUP" -eq 1 ]; then
+    update_compose stop "$svc" >/dev/null
+    # shellcheck disable=SC2086
+    if ! backup_volumes "$dir" $vols; then
+      echo "mediactl: backup of $svc failed; starting it again on the old image" >&2
+      update_compose start "$svc" >/dev/null || true
+      return 1
+    fi
+  fi
+  update_compose "${up_args[@]}" "$svc" >/dev/null
+  if wait_service_ok "$svc"; then echo "    $svc is healthy"; return 0; fi
+  echo "mediactl: $svc did not become healthy; rolling back" >&2
+  update_compose stop "$svc" >/dev/null 2>&1 || true
+  if [ "$changed" = 1 ]; then
+    "$DOCKER" tag "$old" "$image" || { echo "mediactl: could not re-tag the old image for $svc" >&2; return 1; }
+    # shellcheck disable=SC2086
+    restore_volumes "$dir" $vols || { echo "mediactl: could not restore the volumes of $svc (backup in $dir)" >&2; return 1; }
+  fi
+  update_compose up -d --no-deps --force-recreate "$svc" >/dev/null || true
+  if wait_service_ok "$svc"; then echo "    $svc rolled back and healthy" >&2; else echo "mediactl: $svc is still unhealthy after the rollback (backup in $dir)" >&2; fi
+  return 1
+}
+
+cmd_update() {
+  local yes=0 arg wanted=() i s
+  UPDATE_BACKUP=1
+  for arg in "$@"; do
+    case "$arg" in
+      --yes) yes=1 ;;
+      --dry-run) yes=0 ;;
+      --no-backup) UPDATE_BACKUP=0 ;;
+      -*) die "unknown option: $arg" ;;
+      *) wanted+=("$arg") ;;
+    esac
+  done
+  command -v jq >/dev/null || die "jq is required"
+  resolve_plan
+  "$DOCKER" info >/dev/null 2>&1 || die "the Docker daemon is not running"
+  if [ "$yes" -eq 1 ]; then acquire_lock; fi
+
+  local svcs=() imgs=() nets=() line
+  while IFS=$'\t' read -r s i arg; do
+    svcs+=("$s"); imgs+=("$i"); nets+=("$arg")
+  done < <(update_compose config --format json \
+    | jq -r '.services | to_entries[] | [.key, (.value.image // "-"), (.value.network_mode // "-")] | @tsv')
+  [ "${#svcs[@]}" -gt 0 ] || die "could not read the compose configuration"
+  for arg in ${wanted[@]+"${wanted[@]}"}; do
+    line=0
+    for s in "${svcs[@]}"; do if [ "$s" = "$arg" ]; then line=1; fi; done
+    [ "$line" -eq 1 ] || die "unknown service: $arg"
+  done
+
+  echo "Pulling images..."
+  update_compose pull -q || die "pulling images failed; nothing was changed"
+
+  # pending: services that run an image other than the one their tag now points to
+  local p_idx=() p_old=() p_new=() cid old new n
+  for n in "${!svcs[@]}"; do
+    s=${svcs[$n]}
+    if [ "${#wanted[@]}" -gt 0 ]; then
+      line=0; for arg in "${wanted[@]}"; do if [ "$arg" = "$s" ]; then line=1; fi; done
+      [ "$line" -eq 1 ] || continue
+    fi
+    cid=$(svc_cid "$s")
+    [ -n "$cid" ] || continue
+    old=$(container_image_id "$cid"); new=$(local_image_id "${imgs[$n]}")
+    [ -n "$new" ] || die "image ${imgs[$n]} is not present after the pull"
+    if [ "$old" != "$new" ]; then p_idx+=("$n"); p_old+=("$old"); p_new+=("$new"); fi
+  done
+
+  if [ "${#p_idx[@]}" -eq 0 ]; then echo "Everything is up to date."; return 0; fi
+  echo "Mode: $MODE (data root: $ACTIVE_ROOT)"
+  echo "Updates available:"
+  for n in "${!p_idx[@]}"; do
+    printf '  %-14s %s  (%s -> %s)\n' "${svcs[${p_idx[$n]}]}" "${imgs[${p_idx[$n]}]}" "$(short_id "${p_old[$n]}")" "$(short_id "${p_new[$n]}")"
+  done
+  local vpn_pending=0
+  for n in "${!p_idx[@]}"; do if [ "${svcs[${p_idx[$n]}]}" = vpn ]; then vpn_pending=1; fi; done
+  if [ "$vpn_pending" -eq 1 ]; then
+    echo "vpn is updating: qbittorrent, prowlarr and flaresolverr restart with it (downloads pause briefly)."
+  fi
+  if [ "$yes" -ne 1 ]; then
+    echo "Dry run. Re-run with --yes to apply (volumes are backed up first; use --no-backup to skip)."
+    return 0
+  fi
+
+  local dir="${MEDIACTL_BACKUP_DIR:-$HOME/media-stack-backups}/$(date -u +%Y%m%dT%H%M%SZ)"
+  if [ "$UPDATE_BACKUP" -eq 1 ]; then
+    "$DOCKER" image inspect "$BACKUP_IMAGE" >/dev/null 2>&1 || "$DOCKER" pull -q "$BACKUP_IMAGE" >/dev/null \
+      || die "could not get $BACKUP_IMAGE for the volume backups; nothing was changed"
+    echo "Volume backups go to $dir"
+  fi
+
+  # order: vpn, then the services on its network, then the rest in compose order
+  local done_list=" " dep ok
+  # pending_pos SVC: index into p_* for a service, or empty
+  pending_pos() { local k; for k in "${!p_idx[@]}"; do if [ "${svcs[${p_idx[$k]}]}" = "$1" ]; then echo "$k"; return; fi; done; }
+  if [ "$vpn_pending" -eq 1 ]; then
+    n=$(pending_pos vpn)
+    if ! apply_one vpn "${imgs[${p_idx[$n]}]}" "${p_old[$n]}" 1 "$dir"; then
+      for dep in "${!svcs[@]}"; do
+        if [ "${nets[$dep]}" = "service:vpn" ] && [ -n "$(svc_cid "${svcs[$dep]}")" ]; then
+          update_compose up -d --no-deps --force-recreate "${svcs[$dep]}" >/dev/null || true
+        fi
+      done
+      die "vpn update failed and was rolled back; nothing else was touched"
+    fi
+    done_list="$done_list""vpn "
+    for dep in "${!svcs[@]}"; do
+      [ "${nets[$dep]}" = "service:vpn" ] || continue
+      [ -n "$(svc_cid "${svcs[$dep]}")" ] || continue
+      n=$(pending_pos "${svcs[$dep]}")
+      if [ -n "$n" ]; then
+        apply_one "${svcs[$dep]}" "${imgs[$dep]}" "${p_old[$n]}" 1 "$dir" || die "${svcs[$dep]} update failed and was rolled back; remaining services were not touched"
+      else
+        apply_one "${svcs[$dep]}" "${imgs[$dep]}" "" 0 "$dir" || die "${svcs[$dep]} failed to restart after the vpn update"
+      fi
+      done_list="$done_list${svcs[$dep]} "
+    done
+  fi
+  for n in "${!p_idx[@]}"; do
+    s=${svcs[${p_idx[$n]}]}
+    case "$done_list" in *" $s "*) continue ;; esac
+    apply_one "$s" "${imgs[${p_idx[$n]}]}" "${p_old[$n]}" 1 "$dir" || die "$s update failed and was rolled back; remaining services were not touched"
+    done_list="$done_list$s "
+  done
+  ok=$(echo "$done_list" | wc -w | tr -d ' ')
+  echo "Updated $ok service(s)."
+  if [ "$UPDATE_BACKUP" -eq 1 ]; then echo "Backups are in $dir (delete them once you are happy); old images stay until: docker image prune"; fi
+}
+
 usage() {
   cat <<'EOF'
 Usage: mediactl <command> [options]
@@ -946,6 +1155,7 @@ Usage: mediactl <command> [options]
   find archive|restore TERM                      list titles that archive/restore would match (JSON)
   archive [--yes] [--dry-run] [--all] [--remove-torrents] TITLE... move titles to the archive drive
   restore [--yes] [--dry-run] [--all] TITLE...           move titles back from the archive drive
+  update [--yes] [--no-backup] [SERVICE...]      pull bumped images and recreate changed services safely
 EOF
 }
 
@@ -965,6 +1175,7 @@ main() {
     init-archive) cmd_init_archive ;;
     archive) cmd_move archive "$@" ;;
     restore) cmd_move restore "$@" ;;
+    update) cmd_update "$@" ;;
     *) usage >&2; die "unknown command: $cmd" ;;
   esac
 }

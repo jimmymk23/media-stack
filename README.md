@@ -66,6 +66,7 @@ Container paths are the same in every mode, so Radarr, Sonarr and Jellyfin need 
 | `./mediactl find archive\|restore TERM` | List matching titles as JSON (what `archive`/`restore` would match) |
 | `./mediactl archive [--yes] [--dry-run] [--all] [--remove-torrents] TITLE...` | Move titles to the archive drive. `--dry-run` prints the plan and changes nothing. `--all` is needed if more than 25 titles match; non-interactive shells need `--yes` |
 | `./mediactl restore [--yes] [--dry-run] [--all] TITLE...` | Move titles back from the archive drive |
+| `./mediactl update [--yes] [--no-backup] [SERVICE...]` | Pull bumped images and recreate only the changed services, one at a time, with volume backups and automatic rollback. Dry run by default (see "Updating images") |
 
 Notes:
 
@@ -494,6 +495,30 @@ A `clamav` container scans **new files in `/data/torrents`** once a day (the fir
 - It needs about 1.5 GB of RAM while a scan runs (the container is capped at 3 GB), and the first run downloads the signatures. Make sure Docker Desktop has enough memory.
 - Optional `.env` setting: `CLAMAV_SCAN_INTERVAL_HOURS` (default 24).
 - Limits: ClamAV catches known malware (executables, scripts, archives). It does not find exploits aimed at video parsers, so keep Jellyfin's image current.
+
+## Updating images
+
+Image tags in `docker-compose.yml` are pinned, so nothing changes until you bump a tag. The flow:
+
+1. **Renovate** (`renovate.json`) opens one pull request per image bump, on Mondays before 6am UTC, and keeps a "Dependency Dashboard" issue. Install the [Renovate GitHub App](https://github.com/apps/renovate) on the repo once. Major versions, Jellyfin and gluetun wait for your approval in the dashboard.
+2. **CI** (`.github/workflows/ci.yml`) runs `bash tests/run.sh`, checks the compose file resolves and runs `scripts/check-image-platforms.sh`, which fails a PR whose new tag has no `linux/arm64` build (the cause of the earlier ClamAV pull error). Read the release notes of anything you merge.
+3. After merging, `git pull` on the Mac and run:
+
+```bash
+./mediactl update            # pulls, then lists services whose image changed (changes nothing)
+./mediactl update --yes      # applies it
+./mediactl update --yes radarr sonarr    # only these services
+```
+
+What `--yes` does: takes the same lock as `up`/`sync`, pulls everything first (a failed pull changes nothing), then updates **one service at a time**: stop it, copy its named volumes to `~/media-stack-backups/<timestamp>/` (so the database is consistent), recreate it on the new image and wait for its healthcheck (or, with none, for it to stay running ~10s). If a service does not come up healthy it re-points the tag at the old image, restores that service's volumes from the backup and recreates it, then stops: the remaining services are untouched. `vpn` goes first, and qBittorrent, Prowlarr and FlareSolverr restart after it because they share its network, so downloads pause briefly.
+
+Notes:
+
+- Only a service whose running image differs from its tag's image is touched; stopped services are skipped.
+- Rollback restores the volumes because a newer version may have migrated its database (Jellyfin, Radarr, Sonarr) and the old version often cannot read it. After a rollback, revert the tag bump in `docker-compose.yml`.
+- Backups are not pruned; delete old folders in `~/media-stack-backups`. Old images stay until `docker image prune`. `--no-backup` skips the volume copy (and the stop that goes with it).
+- Shell-environment overrides: `MEDIACTL_BACKUP_DIR`, `MEDIACTL_BACKUP_IMAGE` (default `alpine:3`, used for `tar`), `MEDIACTL_UPDATE_TIMEOUT` (health wait, default 300s), `MEDIACTL_UPDATE_POLL_SECS`, `MEDIACTL_UPDATE_SETTLE_SECS`.
+- It does not start Docker Desktop. Media files are never touched; only app config volumes are backed up.
 
 ## Configure Recommendarr
 

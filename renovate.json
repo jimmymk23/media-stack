@@ -1,0 +1,28 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":dependencyDashboard"],
+  "enabledManagers": ["docker-compose", "github-actions"],
+  "schedule": ["before 6am on monday"],
+  "prConcurrentLimit": 4,
+  "prHourlyLimit": 2,
+  "labels": ["dependencies"],
+  "packageRules": [
+    {
+      "description": "Major bumps and the services that migrate data need a manual go-ahead from the dependency dashboard",
+      "matchManagers": ["docker-compose"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Jellyfin migrates its database on upgrade; approve each bump by hand",
+      "matchPackageNames": ["linuxserver/jellyfin", "lscr.io/linuxserver/jellyfin"],
+      "versioning": "loose",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "gluetun carries the VPN tunnel; approve each bump by hand",
+      "matchPackageNames": ["qmcgaw/gluetun"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}
