@@ -440,6 +440,12 @@ Dispatcharr sits between your IPTV provider and Jellyfin/TiviMate. It runs behin
 5. Copy the M3U and EPG links from Dispatcharr's Channels page. Settings --> Network Access limits which addresses may fetch them; keep it to private ranges (Jellyfin calls from `172.20.0.0/16`, TiviMate from your LAN or Tailscale `100.64.0.0/10`).
 6. Users --> set an **XC password** on your user to enable Xtream Codes login for TiviMate.
 
+**Free channels (iptv-org).** Besides the provider, Dispatcharr can carry the public [iptv-org](https://github.com/iptv-org/iptv) channels:
+
+1. **M3U & EPG Manager** --> Add M3U, type **Standard**, URL `https://iptv-org.github.io/iptv/countries/us.m3u` (other countries, languages and categories are listed in iptv-org's PLAYLISTS.md). Then pick the groups you want.
+2. iptv-org does not publish guide files, only a grabber. The `iptv-epg` container runs it and serves `guide.xml`; add an EPG source of type **XMLTV** with URL `http://172.20.0.102:3000/guide.xml` (or your `IPTV_EPG_STATIC_CONTAINER_IP`). The first grab takes a while after `./mediactl up`.
+3. Its channel list is `iptv-epg/channels.xml`, built for the US playlist by `python3 iptv-epg/build-channels.py us > iptv-epg/channels.xml` (about 160 of the ~730 US channels have a guide source). Rerun it to refresh or for another country, then `./mediactl up`.
+
 **Jellyfin** (Dashboard --> Live TV):
 
 1. Tuner Devices --> + --> **M3U Tuner**, File or URL: Dispatcharr's M3U link with the host changed to `vpn`, e.g. `http://vpn:9191/...`. Simultaneous stream limit: the provider's limit.

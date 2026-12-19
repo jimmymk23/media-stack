@@ -289,6 +289,28 @@ services:
     #   - 9191:9191
     restart: unless-stopped
 
+  # iptv-org EPG grabber: builds an XMLTV guide (guide.xml) for the free iptv-org channels added
+  # in Dispatcharr, daily at 00:00 UTC and on start. Channel list: iptv-epg/channels.xml (regenerate
+  # with iptv-epg/build-channels.py). Dispatcharr sits in the VPN's network and cannot resolve
+  # container names, so this gets a static IP and Dispatcharr's EPG source is
+  # http://<IPTV_EPG_STATIC_CONTAINER_IP>:3000/guide.xml. Not published on the host.
+  # iptv-org only publishes a moving "master" tag, so it is pinned by digest (multi-arch, arm64 ok).
+  iptv-epg:
+    profiles: ["vpn", "no-vpn"]
+    container_name: iptv-epg
+    image: ghcr.io/iptv-org/epg:master@sha256:6d7c14291b5246022113bd5be14dbb7a2e15d17dfa118e7025efecae8ecbd652
+    networks:
+      mynetwork:
+        ipv4_address: ${IPTV_EPG_STATIC_CONTAINER_IP:-172.20.0.102}
+    environment:
+      - CRON_SCHEDULE=0 0 * * *
+      - RUN_AT_STARTUP=true
+      - MAX_CONNECTIONS=2
+      - DAYS=3
+    volumes:
+      - ./iptv-epg/channels.xml:/epg/public/channels.xml:ro
+    restart: unless-stopped
+
   # Recyclarr: syncs TRaSH Guides quality profiles and custom formats into Radarr/Sonarr.
   # First start writes a template to /config/recyclarr.yml; edit it, then run:
   #   docker exec recyclarr recyclarr sync
